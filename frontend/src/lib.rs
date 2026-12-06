@@ -445,6 +445,9 @@ impl Workspace {
                     }
                     Ok(Reply::Management(value)) => {
                         self.management.receive(value);
+                        if let Some(request) = self.management.picked_registration() {
+                            self.management_request(request);
+                        }
                         self.request(Command::Home);
                     }
                     Ok(Reply::Permissions(value)) => {

@@ -34,6 +34,9 @@ pub struct Management {
     confirm: Option<String>,
     name: TextEdit,
     path: TextEdit,
+    skill_project: Option<String>,
+    skill_project_menu: bool,
+    register_picked: bool,
     #[cfg(not(target_os = "macos"))]
     skill_picker: bool,
     schedule: schedules::Form,
@@ -52,6 +55,15 @@ pub struct Management {
 }
 
 impl Management {
+    pub(crate) fn picked_registration(&mut self) -> Option<Value> {
+        if !self.register_picked || self.page != Page::Skills || self.busy {
+            return None;
+        }
+        self.register_picked = false;
+        Some(self.prepare(json!({"action":"skills.register",
+            "name":self.name.text.trim(),"path":self.path.text,
+            "attach_project":self.skill_project})))
+    }
     #[cfg(target_os = "macos")]
     pub(crate) fn skill_picked(
         &mut self,
@@ -137,6 +149,7 @@ impl Management {
                 if self.name.text.trim().is_empty() {
                     self.name = TextEdit::new(string(&reply["picked"], "name"));
                 }
+                self.register_picked = true;
             }
             return;
         }

@@ -93,10 +93,33 @@ fn bind(db: &Connection, name: &str, path: &Path) -> Result<Skill> {
 
 /// Register the exact selected SKILL.md. After registration, symlink replacements are rejected.
 pub fn register(db: &mut Connection, name: &str, path: &Path) -> Result<Skill> {
+    register_for_project(db, name, path, None)
+}
+
+pub fn register_for_project(
+    db: &mut Connection,
+    name: &str,
+    path: &Path,
+    project: Option<&str>,
+) -> Result<Skill> {
     valid_name(name)?;
     let path = source_path(path)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(project) = project
+        && !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_project WHERE id=?1)",
+            [project],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Err(Error::Invalid(
+            "The selected project no longer exists.".into(),
+        ));
+    }
     let skill = bind(&tx, name, &path)?;
+    if let Some(project) = project {
+        update_project_skill(&tx, project, name, true)?;
+    }
     tx.commit()?;
     Ok(skill)
 }

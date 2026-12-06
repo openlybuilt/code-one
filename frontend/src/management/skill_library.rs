@@ -7,20 +7,19 @@ impl Management {
             .child(field(
                 &self.name,
                 "skill-name",
-                "Name",
-                "review-notes",
+                "Name (optional)",
+                "Use the skill folder name",
                 self.busy,
                 |m| &mut m.name,
             ))
+            .child(label("Project"))
+            .child(self.skill_project_picker(overlays))
             .child(label("Choose SKILL.md or the folder containing it."))
             .child(self.source_picker(overlays));
         if !self.path.text.is_empty() {
             registration = registration.child(label(&self.path.text).w_full());
         }
-        view=view.child(registration
-            .child(button("Register skill","skill-register")
-                .disabled(self.busy || self.name.text.trim().is_empty() || self.path.text.trim().is_empty())
-                .on_press(|s:&mut Workspace|send(s,json!({"action":"skills.register","name":s.management.name.text.trim(),"path":s.management.path.text.trim()})))));
+        view = view.child(registration);
         let selected = items(&self.snapshot, "selected");
         let skills = items(&self.snapshot, "skills");
         if skills.is_empty() && !self.snapshot.is_null() {
@@ -65,6 +64,44 @@ impl Management {
             );
         }
         view
+    }
+
+    fn skill_project_picker(&self, overlays: &mut Vec<El>) -> El {
+        let projects: Vec<_> = items(&self.snapshot, "projects")
+            .iter()
+            .filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["name"].as_str()?.to_owned())))
+            .collect();
+        use rune_kit::{Menu, MenuItem};
+        let selected = self
+            .skill_project
+            .as_ref()
+            .and_then(|id| projects.iter().find(|p| &p.0 == id))
+            .map_or("All projects", |p| p.1.as_str());
+        let mut menu = Menu::new("skill-project-choice")
+            .trigger(
+                button(selected, "skill-project")
+                    .label("Skill project")
+                    .disabled(self.busy)
+                    .on_press(|s: &mut Workspace| {
+                        s.management.skill_project_menu = !s.management.skill_project_menu
+                    }),
+            )
+            .open(self.skill_project_menu)
+            .on_close(|s: &mut Workspace| s.management.skill_project_menu = false);
+        for (project, label) in std::iter::once((None, "All projects".to_owned()))
+            .chain(projects.into_iter().map(|(id, name)| (Some(id), name)))
+        {
+            menu = menu.item(
+                MenuItem::new(label)
+                    .checked(self.skill_project == project)
+                    .disabled(self.busy)
+                    .on_select(move |s: &mut Workspace| {
+                        s.management.skill_project_menu = false;
+                        s.management.skill_project = project.clone();
+                    }),
+            );
+        }
+        menu.build(crate::appearance::kit(), overlays)
     }
 
     fn source_picker(&self, overlays: &mut Vec<El>) -> El {
@@ -112,9 +149,12 @@ fn pick_any(s: &mut Workspace) {
     s.management.busy = true;
     s.management.error.clear();
     std::thread::spawn(move || {
-        let path = rfd::FileDialog::new()
-            .set_title("Choose a skill file or folder")
-            .pick_file_or_folder();
+        let path = pollster::block_on(
+            rfd::AsyncFileDialog::new()
+                .set_title("Choose a skill file or folder")
+                .pick_file_or_folder(),
+        )
+        .map(|file| file.path().to_owned());
         let _ = sender.send(crate::Event::SkillPicked(project, path));
         wake();
     });
