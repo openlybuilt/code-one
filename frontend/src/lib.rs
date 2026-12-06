@@ -123,7 +123,7 @@ pub struct Workspace {
     window_width: f32,
     panel_width: f32,
     compact_composer: bool,
-    resize_start: f32,
+    resizing_agent: bool,
     queue: VecDeque<Command>,
     busy: bool,
     connected: bool,

@@ -221,7 +221,8 @@ pub fn view(s: &Workspace, _cx: &mut Cx<Workspace>) -> El {
             content = content.child(card(primary));
         }
         if s.panel_open() {
-            let max = (s.window_width - 16. - 40. - 320. - 8.).max(280.);
+            let divider_width = 14.;
+            let max = (s.window_width - 16. - 40. - 320. - divider_width).max(280.);
             let width = if s.panel_width > 0. {
                 s.panel_width
             } else {
@@ -245,27 +246,61 @@ pub fn view(s: &Workspace, _cx: &mut Cx<Workspace>) -> El {
                     .key("agent-divider")
                     .role("separator")
                     .label("Resize agent panel")
+                    .help("Drag to resize the agent panel; press Escape to cancel")
                     .focusable(true)
                     .cursor(rune::Cursor::ResizeColumn)
-                    .w(8.)
+                    .w(divider_width)
+                    .min_w(divider_width)
                     .h_full()
+                    .center()
                     .fill(kit().c.bg_deep)
-                    .on_key(move |s: &mut Workspace, ev, _| {
+                    .hover_group()
+                    .hover(kit().c.hover)
+                    .press(kit().c.hover)
+                    .child(
+                        el().size(2., 32.)
+                            .radius(1.)
+                            .fill(kit().c.text_accent)
+                            .group_opacity(if s.resizing_agent { 0.85 } else { 0.2 }, 0.85)
+                            .inert(),
+                    )
+                    .on_key(move |s: &mut Workspace, ev, tx| {
                         let delta = match ev.key {
                             rune::Key::Left => 24.,
                             rune::Key::Right => -24.,
                             _ => return false,
                         };
                         s.panel_width = (width + delta).clamp(280., max);
+                        tx.instant();
                         s.remember();
                         true
                     })
-                    .on_drag(move |s: &mut Workspace, drag, _| match drag.phase {
-                        rune::Phase::Down => s.resize_start = width,
-                        rune::Phase::Move => {
-                            s.panel_width = (s.resize_start - drag.dx).clamp(280., max)
+                    .drag_threshold(0.)
+                    .on_drag(move |s: &mut Workspace, drag, tx| {
+                        tx.instant();
+                        match drag.phase {
+                            rune::Phase::Down => {
+                                drag.data = width;
+                                s.resizing_agent = true;
+                            }
+                            rune::Phase::Move => {
+                                let next = (drag.data - drag.dx).clamp(280., max);
+                                if s.panel_width == next {
+                                    tx.live_only();
+                                } else {
+                                    s.panel_width = next;
+                                }
+                            }
+                            rune::Phase::Up => {
+                                s.panel_width = if drag.cancelled() {
+                                    drag.data
+                                } else {
+                                    (drag.data - drag.dx).clamp(280., max)
+                                };
+                                s.resizing_agent = false;
+                                s.remember();
+                            }
                         }
-                        rune::Phase::Up => s.remember(),
                     });
                 content = content.child(separator);
                 agent = agent.w(width);
@@ -307,6 +342,11 @@ pub fn view(s: &Workspace, _cx: &mut Cx<Workspace>) -> El {
                 conversation(s, _cx)
             };
             content = content.child(card(agent.child(view)));
+        }
+        // Provider updates can animate unrelated content during a captured drag.
+        // Keep the pane boundaries attached to the pointer until it is released.
+        if s.resizing_agent {
+            content = content.instant_changes();
         }
         if !s.panel_open()
             && let Some(log) = &s.activity
