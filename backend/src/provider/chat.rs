@@ -1,5 +1,5 @@
-//! Codex sampling returns text; Code: One dispatches host tool proposals from that text.
-//! Provider-native tools stay disabled so they cannot bypass host grants and reviews.
+//! Stream Codex agent messages from a private read-only thread. Host actions still
+//! pass through Code: One grants and reviews; no provider shell or MCP is enabled.
 use super::{
     account,
     rpc::{Error, Rpc},
@@ -10,7 +10,6 @@ use std::{
     fs,
     path::PathBuf,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
-    time::{Duration, Instant},
 };
 
 #[derive(Debug)]
@@ -55,13 +54,15 @@ impl Drop for Scratch {
     }
 }
 
-struct SampleThread {
+mod turn;
+
+struct ChatThread {
     rpc: Rpc,
     id: String,
     model: Option<String>,
     _scratch: Scratch,
 }
-impl SampleThread {
+impl ChatThread {
     fn start(
         model: Option<&str>,
         policy: Option<&str>,
@@ -69,27 +70,36 @@ impl SampleThread {
     ) -> Result<Self, Error> {
         let mut rpc = Rpc::connect(cancel)?;
         account(&mut rpc, cancel)?;
-
         let scratch = Scratch::new()?;
-        let params = json!({
-            "ephemeral":false, "sandbox":"read-only", "environments":[],
+        // Turn streaming does not have sample's disableMcp flag. Disable every configured
+        // server in this private thread, without changing the user's shared client config.
+        let settings = rpc.call("config/read", json!({}), cancel)?;
+        let mut config = json!({"web_search":"disabled", "features.shell_tool":false,
+            "features.plugins":false, "features.apps":false, "features.hooks":false,
+            "features.code_mode":false, "features.memories":false, "features.view_image":false,
+            "features.request_permissions":false, "agents.enabled":false,
+            "project_doc_max_bytes":0, "tools.update_plan.enabled":false,
+            "tools.experimental_request_user_input.enabled":false});
+        if let Some(servers) = settings["config"]["mcp_servers"].as_object() {
+            for name in servers.keys() {
+                config[format!(
+                    "mcp_servers.{}.enabled",
+                    serde_json::to_string(name).map_err(|_| "Invalid tool server name")?
+                )] = json!(false);
+            }
+        }
+        let created = rpc.call("thread/start", json!({
+            "ephemeral":true, "sandbox":"read-only", "environments":[],
             "approvalPolicy":"never", "cwd":scratch.0, "runtimeWorkspaceRoots":[],
             "selectedCapabilityRoots":[], "dynamicTools":[], "modelProvider":"openai",
             "model":model, "allowProviderModelFallback":false,
-            "baseInstructions":super::instructions::message(policy),
-            "config":{"web_search":"disabled", "features.shell_tool":false,
-                "features.plugins":false, "features.apps":false, "features.hooks":false,
-                "features.code_mode":false, "features.memories":false,
-                "agents.enabled":false, "project_doc_max_bytes":0,
-                "tools.update_plan.enabled":false,
-                "tools.experimental_request_user_input.enabled":false}
-        });
-        // Capture the allocated ID even when cancellation races creation, so it is deleted.
-        let created = rpc.call("thread/start", params, &AtomicBool::new(false))?;
+            "baseInstructions":format!("{}\nDo not call provider-native tools. Use only Code: One's JSON action bridge. Return assistant text for all replies.", super::instructions::message(policy)),
+            "config":config
+        }), cancel)?;
         let id = created["thread"]["id"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .ok_or("Codex did not return a sampling thread.")?
+            .ok_or("Codex did not return a chat thread.")?
             .into();
         Ok(Self {
             rpc,
@@ -98,135 +108,10 @@ impl SampleThread {
             _scratch: scratch,
         })
     }
-
-    fn seed(&mut self, cancel: &AtomicBool) -> Result<String, Error> {
-        // A zero-timeout shell turn records the seed without invoking the model.
-        // This is a fixed command. No user content, model output or path is interpolated.
-        self.rpc.call(
-            "thread/shellCommand",
-            json!({"threadId":self.id,"command":":","timeoutMs":0}),
-            cancel,
-        )?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let message = self.rpc.call(
-                "thread/read",
-                json!({"threadId":self.id,"includeTurns":true}),
-                cancel,
-            );
-            if let Ok(reply) = message
-                && let Some(turn) = reply["thread"]["turns"].as_array().and_then(|t| t.last())
-                && matches!(
-                    turn["status"].as_str(),
-                    Some("completed" | "failed" | "interrupted")
-                )
-                && let Some(id) = turn["id"].as_str()
-            {
-                return Ok(id.to_owned());
-            }
-            if cancel.load(Ordering::Acquire) {
-                return Err(Error::Cancelled);
-            }
-            if Instant::now() >= deadline {
-                return Err("Codex could not prepare a response.".into());
-            }
-            std::thread::sleep(Duration::from_millis(75));
-        }
-    }
-
-    fn sample(
-        &mut self,
-        (prompt, pictures): (&str, &[code_one_protocol::images::Picture]),
-        cancel: &AtomicBool,
-        bind: impl FnOnce(Option<String>) -> Result<(), String>,
-    ) -> Result<(String, ResponseUsage), Error> {
-        let turn = self.seed(cancel)?;
-        let owner = account(&mut self.rpc, cancel)?;
-        let user = owner["userId"]
-            .as_str()
-            .or(owner["email"].as_str())
-            .filter(|s| !s.is_empty());
-        let workspace = owner["workspaceId"].as_str().filter(|s| !s.is_empty());
-        let scope = user
-            .zip(workspace)
-            .map(|(u, w)| super::scope(&["codex", u, w]));
-        bind(scope).map_err(Error::Failed)?;
-        let (instruction, content) = sample_input(prompt, pictures);
-        if !content.is_empty() {
-            self.rpc.call("thread/inject_items",json!({"threadId":self.id,"items":[{"type":"message","role":"user","content":content}]}),cancel)?;
-        }
-        let deadline = Instant::now() + Duration::from_secs(180);
-        let mut previous: Option<ResponseUsage> = None;
-        for attempt in 0..2 {
-            let instruction = if attempt == 0 {
-                instruction
-            } else {
-                // The previous fork may have attempted a native tool: sampling discards
-                // those calls. Ask once more through the host's text-only action bridge.
-                "Respond to the preceding user message with assistant text. The previous sample returned no usable text and executed no tools. Do not use native tools, including planning or clarification tools. If an action is needed, output only the code_one_proposal JSON described by the host policy. Otherwise answer in text using the supplied current editor snapshot. If context is missing, ask the user in text."
-            };
-            let id = self.rpc.start(
-                "thread/sample",
-                json!({"threadId":self.id,"expectedTurnId":turn,"prompt":instruction,
-                    "disableMcp":true,"interruptOnCancel":true}),
-            )?;
-            loop {
-                let reply = match self.rpc.next(deadline, cancel) {
-                    Ok(reply) => reply,
-                    Err(reason) => {
-                        let _ = self
-                            .rpc
-                            .start("thread/sample/cancel", json!({"requestId":id}));
-                        return Err(reason);
-                    }
-                };
-                if reply["id"].as_u64() != Some(id) {
-                    continue;
-                }
-                if reply.get("error").is_some() {
-                    return Err(sample_error(&reply["error"]));
-                }
-                let mut usage = super::receipt::sample(&reply["result"]);
-                usage.model = self.model.clone();
-                usage.context = self
-                    .rpc
-                    .context_window
-                    .as_ref()
-                    .filter(|(thread, _)| thread == &self.id)
-                    .map(|(_, n)| super::ContextLimit::Window(*n))
-                    .or_else(|| super::catalog_context("codex", None, self.model.as_deref()?));
-                if let Some(text) = reply["result"]["text"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    if let Some(previous) = previous {
-                        let sum = |a: Option<u64>, b: Option<u64>| a?.checked_add(b?);
-                        usage.input = sum(previous.input, usage.input);
-                        usage.output = sum(previous.output, usage.output);
-                        usage.cached_input = sum(previous.cached_input, usage.cached_input);
-                        usage.reasoning = sum(previous.reasoning, usage.reasoning);
-                        usage.total = sum(previous.total, usage.total);
-                        // Combined attempt usage is not one model context measurement.
-                        usage.context = None;
-                    }
-                    return Ok((text.to_owned(), usage));
-                }
-                if attempt == 0 {
-                    previous = Some(usage);
-                    // Short prompts lived only in the discarded fork. Preserve them for
-                    // recovery; long prompts and images were already injected above.
-                    if prompt.len() <= 4000 {
-                        self.rpc.call("thread/inject_items",json!({"threadId":self.id,"items":[{"type":"message","role":"user","content":[{"type":"input_text","text":prompt}]}]}),cancel)?;
-                    }
-                }
-                break;
-            }
-        }
-        Err("Codex returned an empty response twice. Retry reply or choose another model.".into())
-    }
 }
 // thread/sample limits its prompt field to 4,000 UTF-8 bytes. Put larger
 // conversations in the private thread as user content before asking for a reply.
+#[cfg(test)]
 fn sample_input<'a>(
     prompt: &'a str,
     pictures: &[code_one_protocol::images::Picture],
@@ -263,18 +148,7 @@ fn sample_error(error: &serde_json::Value) -> Error {
         ))
     }
 }
-impl Drop for SampleThread {
-    fn drop(&mut self) {
-        let _ = self.rpc.call(
-            "thread/delete",
-            json!({"threadId":self.id}),
-            &AtomicBool::new(false),
-        );
-    }
-}
-
-/// `prompt` may include conversation history assembled by the caller. Codex sampling
-/// delivers one completed answer rather than token deltas. Cancellation emits no text.
+/// Stream the actual agent-message deltas, without synthesizing a typing animation.
 pub fn stream(
     prompt: &str,
     model: Option<&str>,
@@ -300,7 +174,7 @@ pub(super) fn stream_bound(
     model: Option<&str>,
     cancel: &AtomicBool,
     bind: impl FnOnce(Option<String>) -> Result<(), String>,
-    mut on_text: impl FnMut(&str),
+    on_text: impl FnMut(&str),
 ) -> Result<ResponseUsage, ChatError> {
     if input.text.trim().is_empty()
         || input.text.len() > code_one_protocol::pastes::MAX_PROVIDER_BYTES
@@ -312,13 +186,10 @@ pub(super) fn stream_bound(
     if cancel.load(Ordering::Acquire) {
         return Err(ChatError::Cancelled);
     }
-    let mut thread = SampleThread::start(model, input.policy, cancel)?;
-    let (reply, usage) = thread.sample((input.text, input.pictures), cancel, bind)?;
-    if cancel.load(Ordering::Acquire) {
-        return Err(ChatError::Cancelled);
-    }
-    on_text(&reply);
-    Ok(usage)
+    let mut thread = ChatThread::start(model, input.policy, cancel)?;
+    thread
+        .reply(input, cancel, bind, on_text)
+        .map_err(Into::into)
 }
 
 #[cfg(test)]

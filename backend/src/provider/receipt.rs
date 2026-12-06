@@ -12,18 +12,6 @@ pub(super) fn model(value: &Value) -> Option<String> {
     .then(|| s.to_owned())
 }
 
-pub(super) fn sample(result: &Value) -> ResponseUsage {
-    let input = result["inputTokens"].as_u64();
-    let output = result["outputTokens"].as_u64();
-    ResponseUsage {
-        input,
-        output,
-        reasoning: result["reasoningOutputTokens"].as_u64(),
-        cached_input: result["cachedInputTokens"].as_u64(),
-        total: sum(input, output),
-        ..Default::default()
-    }
-}
 fn sum(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     a?.checked_add(b?)
 }
