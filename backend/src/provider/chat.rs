@@ -81,12 +81,14 @@ impl ChatThread {
             "project_doc_max_bytes":0, "tools.update_plan.enabled":false,
             "tools.experimental_request_user_input.enabled":false});
         if let Some(servers) = settings["config"]["mcp_servers"].as_object() {
-            for name in servers.keys() {
-                config[format!(
-                    "mcp_servers.{}.enabled",
-                    serde_json::to_string(name).map_err(|_| "Invalid tool server name")?
-                )] = json!(false);
-            }
+            // A nested table preserves literal server names. Quoted dotted keys are
+            // interpreted literally by app-server and create an invalid new server.
+            config["mcp_servers"] = serde_json::Value::Object(
+                servers
+                    .keys()
+                    .map(|name| (name.clone(), json!({"enabled":false})))
+                    .collect(),
+            );
         }
         let created = rpc.call("thread/start", json!({
             "ephemeral":true, "sandbox":"read-only", "environments":[],
