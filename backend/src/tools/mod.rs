@@ -134,7 +134,7 @@ impl Host {
         self.armed.lock().map_err(e)?.remove(task);
         Ok(())
     }
-    /// Human operation only. The caller must present an independent native OS confirmation,
+    /// Human operation only. The caller must present an independent native-app confirmation,
     /// verify a local-desktop origin, and call only after the user explicitly accepts.
     pub fn enable_after_native_confirmation(&self, db: &mut Connection, task: &str) -> Result<()> {
         #[cfg(not(any(unix, windows)))]

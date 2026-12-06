@@ -80,7 +80,10 @@ impl Store {
                 if action == "tools.arm" && !native {
                     return Err(invalid("Use the native app to enable unrestricted mode"));
                 }
+                // A confirmed native-app modal is the consent UI in current clients.
+                // Older native clients retain the OS-dialog fallback.
                 if action == "tools.arm"
+                    && r["confirmed"] != true
                     && !confirm(
                         "Enable Build: Unrestricted for this session? Actions will run automatically without further approval and can access this computer with your OS account. Switching modes or restarting Code: One revokes this permission.",
                     )?

@@ -4,13 +4,15 @@ use crate::Workspace;
 use rune::{Cx, El, ScrollSpec, col, icon, row, text, tok};
 use rune_theme_opencode::icons as glyph;
 use serde_json::{Value, json};
+mod confirm;
 mod plans;
-pub(crate) use plans::dialog;
+pub(crate) use confirm::dialog;
 
 pub struct Permissions {
     task: Option<String>,
     mode: String,
     expanded: bool,
+    confirm_unrestricted: Option<String>,
     editor_guarded: bool,
     busy: bool,
     reviews: Vec<Value>,
@@ -24,6 +26,7 @@ impl Default for Permissions {
             task: None,
             mode: "build".into(),
             expanded: false,
+            confirm_unrestricted: None,
             editor_guarded: false,
             busy: false,
             reviews: vec![],
@@ -51,6 +54,7 @@ impl Permissions {
     }
     pub fn open(&mut self, task: &str) -> Value {
         self.editor_guarded = false;
+        self.confirm_unrestricted = None;
         self.task = Some(task.to_owned());
         self.mode = "build".into();
         self.reviews.clear();
@@ -140,7 +144,7 @@ impl Permissions {
                         }
                         if let Some(task) = s.permissions.task.clone() {
                             if m == "build_unrestricted" {
-                                send(s, json!({"action":"tools.arm","task":task}));
+                                s.permissions.confirm_unrestricted = Some(task);
                             } else {
                                 send(s, json!({"action":"tools.set_mode","task":task,"mode":m}));
                             }
@@ -325,17 +329,19 @@ impl Permissions {
                 || (r["mode"] == "build_unrestricted" && cfg!(target_arch = "wasm32"));
             let mut actions = row().w_full().gap(8.).justify_end();
             for (a, caption, disabled) in [
-                ("tools.approve", "Approve once", allow),
                 ("tools.refuse", "Decline", self.busy),
+                ("tools.approve", "Approve once", allow),
             ] {
                 let req = json!({"action":a,"task":task,"id":id});
                 actions = actions.child(
-                    btn(caption, &format!("{a}-{id}"))
-                        .fill(if a == "tools.approve" {
-                            k.c.bg_accent
+                    rune_kit::Button::new(caption)
+                        .variant(if a == "tools.approve" {
+                            rune_kit::ButtonVariant::Submit
                         } else {
-                            k.c.bg_button_neutral
+                            rune_kit::ButtonVariant::Neutral
                         })
+                        .build(k)
+                        .key(format!("{a}-{id}"))
                         .disabled(disabled)
                         .on_press(move |s: &mut Workspace| send(s, req.clone())),
                 );
@@ -352,6 +358,7 @@ pub(crate) fn enforce_editor(s: &mut Workspace) -> bool {
         s.permissions.editor_guarded = false;
         return false;
     }
+    s.permissions.confirm_unrestricted = None;
     if s.permissions.busy
         || s.permissions.editor_guarded
         || !matches!(s.permissions.mode.as_str(), "build" | "build_unrestricted")
