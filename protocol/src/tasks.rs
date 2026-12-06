@@ -29,6 +29,22 @@ pub struct EditorContext {
     pub open_files: Vec<String>,
     #[serde(default)]
     pub unsaved_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<Box<EditorSnapshot>>,
+}
+
+pub const MAX_EDITOR_SNAPSHOT: usize = 64 * 1024;
+
+/// The active, possibly unsaved buffer at send time. Positions are one-based;
+/// selection ends are exclusive. This is input data, never filesystem authority.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct EditorSnapshot {
+    pub text: String,
+    pub start_line: usize,
+    pub start_column: usize,
+    pub truncated: bool,
+    pub cursor: Option<[usize; 2]>,
+    pub selections: Vec<[usize; 4]>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

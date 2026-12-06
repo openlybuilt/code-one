@@ -80,7 +80,9 @@ impl SampleThread {
             "config":{"web_search":"disabled", "features.shell_tool":false,
                 "features.plugins":false, "features.apps":false, "features.hooks":false,
                 "features.code_mode":false, "features.memories":false,
-                "agents.enabled":false, "project_doc_max_bytes":0}
+                "agents.enabled":false, "project_doc_max_bytes":0,
+                "tools.update_plan.enabled":false,
+                "tools.experimental_request_user_input.enabled":false}
         });
         // Capture the allocated ID even when cancellation races creation, so it is deleted.
         let created = rpc.call("thread/start", params, &AtomicBool::new(false))?;
@@ -153,47 +155,74 @@ impl SampleThread {
         if !content.is_empty() {
             self.rpc.call("thread/inject_items",json!({"threadId":self.id,"items":[{"type":"message","role":"user","content":content}]}),cancel)?;
         }
-        let id = self.rpc.start(
-            "thread/sample",
-            json!({
-                "threadId":self.id,"expectedTurnId":turn,"prompt":instruction,
-                // Native calls are discarded by sampling. Host actions must arrive as text
-                // proposals, including on models that otherwise prefer a native tool call.
-                "responses":{"tool_choice":"none"},"disableMcp":true,"interruptOnCancel":true
-            }),
-        )?;
         let deadline = Instant::now() + Duration::from_secs(180);
-        loop {
-            let reply = match self.rpc.next(deadline, cancel) {
-                Ok(reply) => reply,
-                Err(reason) => {
-                    let _ = self
-                        .rpc
-                        .start("thread/sample/cancel", json!({"requestId":id}));
-                    return Err(reason);
-                }
+        let mut previous: Option<ResponseUsage> = None;
+        for attempt in 0..2 {
+            let instruction = if attempt == 0 {
+                instruction
+            } else {
+                // The previous fork may have attempted a native tool: sampling discards
+                // those calls. Ask once more through the host's text-only action bridge.
+                "Respond to the preceding user message with assistant text. The previous sample returned no usable text and executed no tools. Do not use native tools, including planning or clarification tools. If an action is needed, output only the code_one_proposal JSON described by the host policy. Otherwise answer in text using the supplied current editor snapshot. If context is missing, ask the user in text."
             };
-            if reply["id"].as_u64() != Some(id) {
-                continue;
+            let id = self.rpc.start(
+                "thread/sample",
+                json!({"threadId":self.id,"expectedTurnId":turn,"prompt":instruction,
+                    "disableMcp":true,"interruptOnCancel":true}),
+            )?;
+            loop {
+                let reply = match self.rpc.next(deadline, cancel) {
+                    Ok(reply) => reply,
+                    Err(reason) => {
+                        let _ = self
+                            .rpc
+                            .start("thread/sample/cancel", json!({"requestId":id}));
+                        return Err(reason);
+                    }
+                };
+                if reply["id"].as_u64() != Some(id) {
+                    continue;
+                }
+                if reply.get("error").is_some() {
+                    return Err(sample_error(&reply["error"]));
+                }
+                let mut usage = super::receipt::sample(&reply["result"]);
+                usage.model = self.model.clone();
+                usage.context = self
+                    .rpc
+                    .context_window
+                    .as_ref()
+                    .filter(|(thread, _)| thread == &self.id)
+                    .map(|(_, n)| super::ContextLimit::Window(*n))
+                    .or_else(|| super::catalog_context("codex", None, self.model.as_deref()?));
+                if let Some(text) = reply["result"]["text"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    if let Some(previous) = previous {
+                        let sum = |a: Option<u64>, b: Option<u64>| a?.checked_add(b?);
+                        usage.input = sum(previous.input, usage.input);
+                        usage.output = sum(previous.output, usage.output);
+                        usage.cached_input = sum(previous.cached_input, usage.cached_input);
+                        usage.reasoning = sum(previous.reasoning, usage.reasoning);
+                        usage.total = sum(previous.total, usage.total);
+                        // Combined attempt usage is not one model context measurement.
+                        usage.context = None;
+                    }
+                    return Ok((text.to_owned(), usage));
+                }
+                if attempt == 0 {
+                    previous = Some(usage);
+                    // Short prompts lived only in the discarded fork. Preserve them for
+                    // recovery; long prompts and images were already injected above.
+                    if prompt.len() <= 4000 {
+                        self.rpc.call("thread/inject_items",json!({"threadId":self.id,"items":[{"type":"message","role":"user","content":[{"type":"input_text","text":prompt}]}]}),cancel)?;
+                    }
+                }
+                break;
             }
-            if reply.get("error").is_some() {
-                return Err(sample_error(&reply["error"]));
-            }
-            let mut usage = super::receipt::sample(&reply["result"]);
-            usage.model = self.model.clone();
-            usage.context = self
-                .rpc
-                .context_window
-                .as_ref()
-                .filter(|(thread, _)| thread == &self.id)
-                .map(|(_, n)| super::ContextLimit::Window(*n))
-                .or_else(|| super::catalog_context("codex", None, self.model.as_deref()?));
-            return reply["result"]["text"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| (s.to_owned(), usage))
-                .ok_or("Codex returned no text for this request.".into());
         }
+        Err("Codex returned an empty response twice. Retry reply or choose another model.".into())
     }
 }
 // thread/sample limits its prompt field to 4,000 UTF-8 bytes. Put larger

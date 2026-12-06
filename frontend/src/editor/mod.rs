@@ -1,4 +1,5 @@
 mod buffer;
+mod context;
 mod data;
 mod deleted;
 pub(crate) mod diff;
@@ -160,22 +161,6 @@ impl Editor {
     pub fn grant(&self) -> Option<(&str, usize)> {
         (!self.workspace.is_empty()).then_some((self.workspace.as_str(), self.root))
     }
-    pub(crate) fn agent_context(&self) -> Option<code_one_protocol::tasks::EditorContext> {
-        self.grant()?;
-        let open_files: Vec<_> = self.files.keys().take(64).cloned().collect();
-        Some(code_one_protocol::tasks::EditorContext {
-            scope: self.agent_scope.clone(),
-            root: self.root,
-            active: self.active.clone(),
-            unsaved_files: open_files
-                .iter()
-                .filter(|path| self.files[*path].dirty)
-                .cloned()
-                .collect(),
-            open_files,
-        })
-    }
-
     pub fn shows_tree(&self) -> bool {
         !self.workspace.is_empty()
             && self.exit.requested.is_none()
