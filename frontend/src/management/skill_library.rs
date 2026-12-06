@@ -1,6 +1,6 @@
 use super::*;
 impl Management {
-    pub(super) fn skills_view(&self) -> El {
+    pub(super) fn skills_view(&self, overlays: &mut Vec<El>) -> El {
         let mut view = col().gap(10.).w_full();
         let mut registration = card()
             .child(title("Register a skill"))
@@ -13,20 +13,7 @@ impl Management {
                 |m| &mut m.name,
             ))
             .child(label("Choose SKILL.md or the folder containing it."))
-            .child(
-                row()
-                    .gap(8.)
-                    .child(
-                        button("Choose file…", "skill-pick-file")
-                            .disabled(self.busy)
-                            .on_press_tx(|s: &mut Workspace, tx| pick(s, tx, false)),
-                    )
-                    .child(
-                        button("Choose folder…", "skill-pick-folder")
-                            .disabled(self.busy)
-                            .on_press_tx(|s: &mut Workspace, tx| pick(s, tx, true)),
-                    ),
-            );
+            .child(self.source_picker(overlays));
         if !self.path.text.is_empty() {
             registration = registration.child(label(&self.path.text).w_full());
         }
@@ -79,8 +66,61 @@ impl Management {
         }
         view
     }
+
+    fn source_picker(&self, overlays: &mut Vec<El>) -> El {
+        let trigger = button("Choose skill…", "skill-pick").disabled(self.busy);
+        #[cfg(target_os = "macos")]
+        {
+            let _ = overlays;
+            trigger.on_press(pick_any)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            use rune_kit::{Menu, MenuItem};
+            Menu::new("skill-source-picker")
+                .trigger(trigger.on_press(|s: &mut Workspace| {
+                    s.management.skill_picker = !s.management.skill_picker;
+                }))
+                .open(self.skill_picker)
+                .on_close(|s: &mut Workspace| s.management.skill_picker = false)
+                .item(
+                    MenuItem::new("Skill file…").on_select_tx(|s: &mut Workspace, tx| {
+                        s.management.skill_picker = false;
+                        pick(s, tx, false);
+                    }),
+                )
+                .item(
+                    MenuItem::new("Skill folder…").on_select_tx(|s: &mut Workspace, tx| {
+                        s.management.skill_picker = false;
+                        pick(s, tx, true);
+                    }),
+                )
+                .build(crate::appearance::kit(), overlays)
+        }
+    }
 }
 
+#[cfg(target_os = "macos")]
+fn pick_any(s: &mut Workspace) {
+    if s.management.busy {
+        return;
+    }
+    let (Some(sender), Some(wake)) = (s.sender.clone(), s.wake.clone()) else {
+        return;
+    };
+    let project = s.management.project.clone();
+    s.management.busy = true;
+    s.management.error.clear();
+    std::thread::spawn(move || {
+        let path = rfd::FileDialog::new()
+            .set_title("Choose a skill file or folder")
+            .pick_file_or_folder();
+        let _ = sender.send(crate::Event::SkillPicked(project, path));
+        wake();
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
 fn pick(s: &mut Workspace, tx: &mut rune::Tx, folder: bool) {
     #[cfg(target_arch = "wasm32")]
     {

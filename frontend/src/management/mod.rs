@@ -34,6 +34,8 @@ pub struct Management {
     confirm: Option<String>,
     name: TextEdit,
     path: TextEdit,
+    #[cfg(not(target_os = "macos"))]
+    skill_picker: bool,
     schedule: schedules::Form,
     before: Option<i64>,
     result: Value,
@@ -50,6 +52,18 @@ pub struct Management {
 }
 
 impl Management {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn skill_picked(
+        &mut self,
+        project: Option<String>,
+        path: Option<std::path::PathBuf>,
+    ) -> Option<Value> {
+        if self.page != Page::Skills || self.project != project {
+            return None;
+        }
+        self.busy = false;
+        path.map(|path| self.prepare(json!({"action":"skills.inspect","path":path})))
+    }
     /// Call before opening a page, with the persistent id of the current project.
     pub fn set_project(&mut self, project: Option<String>) {
         if self.project != project {
@@ -216,7 +230,7 @@ impl Management {
             scroll = scroll.child(label("Loading…"));
         }
         scroll = scroll.child(match self.page {
-            Page::Skills => self.skills_view(),
+            Page::Skills => self.skills_view(overlays),
             Page::Automations => self.schedules_view(),
             Page::Tasks => self.tasks_view(overlays),
         });

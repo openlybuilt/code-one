@@ -40,6 +40,8 @@ use std::{
 
 enum Event {
     Redraw,
+    #[cfg(target_os = "macos")]
+    SkillPicked(Option<String>, Option<std::path::PathBuf>),
     FileContext(composer::PickedText),
     MarkdownFile(Result<Command, String>),
     ExportResult(Result<(), String>),
@@ -310,6 +312,12 @@ impl Workspace {
     fn handle(&mut self, msg: Event) {
         match msg {
             Event::Redraw => {}
+            #[cfg(target_os = "macos")]
+            Event::SkillPicked(project, path) => {
+                if let Some(request) = self.management.skill_picked(project, path) {
+                    self.management_request(request);
+                }
+            }
             Event::FileContext(file) => {
                 file.apply(self);
                 self.finish_navigation();

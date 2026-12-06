@@ -772,6 +772,7 @@ dependencies = [
  "gloo-net",
  "imara-diff",
  "memchr",
+ "rfd",
  "rune",
  "rune-kit",
  "rune-theme-opencode",
