@@ -115,15 +115,41 @@ pub(crate) fn view(s: &Workspace, log: &Log) -> El {
                 .on_press(move |s: &mut Workspace| refresh_if_visible(s, &refresh)),
         );
     }
-    top = top.child(ghost(back, "close-activity").on_press(|s: &mut Workspace| {
-        if let Some(log) = &mut s.activity
-            && log.traces
-        {
-            log.traces = false;
-        } else {
-            s.activity = None;
-        }
-    }));
+    // Keep navigation out of the wrapping actions row as the agent panel narrows.
+    let heading = row()
+        .key("activity-header")
+        .w_full()
+        .min_h(32.)
+        .center_y()
+        .gap(8.)
+        .child(
+            text(if log.traces {
+                "Session traces"
+            } else {
+                "Activity"
+            })
+            .font(TextStyle::new(21., 600.).lh(27.))
+            .color(c.text_base)
+            .grow(1.)
+            .shrink()
+            .min_w(0.)
+            .truncate(),
+        )
+        .child(
+            ghost(back, "close-activity")
+                .min_w(76.)
+                .fill(c.layer_02)
+                .border(1., c.border_muted)
+                .on_press(|s: &mut Workspace| {
+                    if let Some(log) = &mut s.activity
+                        && log.traces
+                    {
+                        log.traces = false;
+                    } else {
+                        s.activity = None;
+                    }
+                }),
+        );
     let mut body = col()
         .key("activity-log")
         .w_full()
@@ -132,16 +158,8 @@ pub(crate) fn view(s: &Workspace, log: &Log) -> El {
         .min_h(0.)
         .padding(12.)
         .gap(9.)
-        .child(top)
-        .child(
-            text(if log.traces {
-                "Session traces"
-            } else {
-                "Activity"
-            })
-            .font(TextStyle::new(21., 600.).lh(27.))
-            .color(c.text_base),
-        );
+        .child(heading)
+        .children(log.id.is_some().then_some(top));
     if let Some(task) = &s.current {
         body = body.child(
             text(&task.task.title)
