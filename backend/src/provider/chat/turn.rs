@@ -130,7 +130,7 @@ impl ChatThread {
                         on_text(&pending);
                         delivered = true;
                     }
-                    if !delivered {
+                    if !delivered || items.values().all(|text| text.trim().is_empty()) {
                         return Err("Codex returned no text for this request. Retry reply or choose another model.".into());
                     }
                     receipt.context = receipt.context.or_else(|| {
