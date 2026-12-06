@@ -37,6 +37,8 @@ enum Action {
     Unregister { name: String },
     #[serde(rename = "skills.project")]
     ProjectSkill { name: String, enabled: bool },
+    #[serde(rename = "skills.projects")]
+    SkillProjects { name: String, projects: Vec<String> },
     #[serde(rename = "automations.list")]
     Automations,
     #[serde(rename = "automations.create")]
@@ -208,6 +210,7 @@ pub fn dispatch(db: &mut Connection, request: Value) -> Result<Value, String> {
         Action::Skills
         | Action::Register { .. }
         | Action::Unregister { .. }
+        | Action::SkillProjects { .. }
         | Action::ProjectSkill { .. } => {
             match command {
                 Action::Register {
@@ -229,6 +232,9 @@ pub fn dispatch(db: &mut Connection, request: Value) -> Result<Value, String> {
                         enabled,
                     )
                     .map_err(|e| e.to_string())?;
+                }
+                Action::SkillProjects { name, projects } => {
+                    skills::set_skill_projects(db, &name, &projects).map_err(|e| e.to_string())?;
                 }
                 _ => {}
             }

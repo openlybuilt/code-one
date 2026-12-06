@@ -292,6 +292,32 @@ pub fn unregister(db: &mut Connection, name: &str) -> Result<()> {
 }
 
 /// Update one project default without replacing concurrent changes to other defaults.
+/// An empty selection keeps the global skill available for explicit attachment.
+pub fn set_skill_projects(db: &mut Connection, name: &str, projects: &[String]) -> Result<()> {
+    if projects.len() > 1024 {
+        return Err(Error::Invalid("Choose up to 1024 projects.".into()));
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    lookup(&tx, name)?;
+    for project in projects {
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_project WHERE id=?1)",
+            [project],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(Error::Invalid(
+                "A selected project no longer exists.".into(),
+            ));
+        }
+    }
+    tx.execute("DELETE FROM project_skills WHERE name=?1", [name])?;
+    for project in projects {
+        update_project_skill(&tx, project, name, true)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 pub fn enable_for_project(
     db: &mut Connection,
     project: &str,

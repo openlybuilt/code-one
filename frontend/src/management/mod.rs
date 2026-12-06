@@ -34,8 +34,7 @@ pub struct Management {
     confirm: Option<String>,
     name: TextEdit,
     path: TextEdit,
-    skill_project: Option<String>,
-    skill_project_menu: bool,
+    skill_project_menu: Option<String>,
     register_picked: bool,
     #[cfg(not(target_os = "macos"))]
     skill_picker: bool,
@@ -61,8 +60,7 @@ impl Management {
         }
         self.register_picked = false;
         Some(self.prepare(json!({"action":"skills.register",
-            "name":self.name.text.trim(),"path":self.path.text,
-            "attach_project":self.skill_project})))
+            "name":self.name.text.trim(),"path":self.path.text})))
     }
     #[cfg(target_os = "macos")]
     pub(crate) fn skill_picked(
@@ -146,9 +144,7 @@ impl Management {
         ) {
             if let Some(path) = reply["picked"]["path"].as_str() {
                 self.path = TextEdit::new(path);
-                if self.name.text.trim().is_empty() {
-                    self.name = TextEdit::new(string(&reply["picked"], "name"));
-                }
+                self.name = TextEdit::new(string(&reply["picked"], "name"));
                 self.register_picked = true;
             }
             return;
@@ -226,7 +222,7 @@ impl Management {
             } else {
                 None
             });
-        if self.page != Page::Tasks {
+        if self.page == Page::Automations {
             header = header.child(
                 button("Refresh", "management-refresh")
                     .disabled(self.busy)

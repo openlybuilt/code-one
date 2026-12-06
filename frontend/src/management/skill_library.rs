@@ -1,103 +1,84 @@
 use super::*;
 impl Management {
     pub(super) fn skills_view(&self, overlays: &mut Vec<El>) -> El {
-        let mut view = col().gap(10.).w_full();
-        let mut registration = card()
-            .child(title("Register a skill"))
-            .child(field(
-                &self.name,
-                "skill-name",
-                "Name (optional)",
-                "Use the skill folder name",
-                self.busy,
-                |m| &mut m.name,
-            ))
-            .child(label("Project"))
-            .child(self.skill_project_picker(overlays))
-            .child(label("Choose SKILL.md or the folder containing it."))
-            .child(self.source_picker(overlays));
-        if !self.path.text.is_empty() {
-            registration = registration.child(label(&self.path.text).w_full());
-        }
-        view = view.child(registration);
-        let selected = items(&self.snapshot, "selected");
+        let mut view = col().gap(10.).w_full().child(self.source_picker(overlays));
         let skills = items(&self.snapshot, "skills");
         if skills.is_empty() && !self.snapshot.is_null() {
             view = view.child(label("No registered skills."));
         }
         for skill in skills {
-            let name = string(skill, "name").to_owned();
-            let mut actions = row().gap(6.).center_y();
-            if self.project.is_some() {
-                let enabled = selected.iter().any(|s| s.as_str() == Some(&name));
-                let n = name.clone();
-                actions = actions.child(
-                    button(
-                        if enabled {
-                            "Disable for project"
-                        } else {
-                            "Enable for project"
-                        },
-                        &format!("skill-project-{name}"),
-                    )
-                    .disabled(self.busy)
-                    .on_press(move |s: &mut Workspace| {
-                        send(
-                            s,
-                            json!({"action":"skills.project","name":n,"enabled":!enabled}),
-                        )
-                    }),
-                );
-            }
-            actions = actions.child(confirm_action(
-                self,
-                &name,
-                "Unregister",
-                "Confirm unregister",
-                json!({"action":"skills.unregister","name":name}),
-            ));
+            let name = string(skill, "name");
             view = view.child(
                 card()
-                    .child(title(format!("${{{name}}}")))
-                    .child(label(string(skill, "path")))
-                    .child(actions),
+                    .child(title(name))
+                    .child(label(string(skill, "path")).w_full())
+                    .child(self.skill_project_picker(name, overlays)),
             );
         }
         view
     }
 
-    fn skill_project_picker(&self, overlays: &mut Vec<El>) -> El {
-        let projects: Vec<_> = items(&self.snapshot, "projects")
-            .iter()
-            .filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["name"].as_str()?.to_owned())))
-            .collect();
+    fn skill_project_picker(&self, name: &str, overlays: &mut Vec<El>) -> El {
         use rune_kit::{Menu, MenuItem};
-        let selected = self
-            .skill_project
-            .as_ref()
-            .and_then(|id| projects.iter().find(|p| &p.0 == id))
-            .map_or("All projects", |p| p.1.as_str());
-        let mut menu = Menu::new("skill-project-choice")
+        let projects = items(&self.snapshot, "projects");
+        let selected: Vec<String> = projects
+            .iter()
+            .filter(|p| items(p, "skills").iter().any(|s| s.as_str() == Some(name)))
+            .map(|p| string(p, "id").to_owned())
+            .collect();
+        let caption = match selected.as_slice() {
+            [] => "All projects".to_owned(),
+            [id] => projects
+                .iter()
+                .find(|p| p["id"] == *id)
+                .map(|p| string(p, "name").to_owned())
+                .unwrap_or_default(),
+            _ => format!("{} projects", selected.len()),
+        };
+        let toggle_name = name.to_owned();
+        let mut menu = Menu::new(format!("skill-project-choice-{name}"))
             .trigger(
-                button(selected, "skill-project")
-                    .label("Skill project")
+                button(&caption, &format!("skill-project-{name}"))
+                    .label(format!("Projects for {name}"))
                     .disabled(self.busy)
-                    .on_press(|s: &mut Workspace| {
-                        s.management.skill_project_menu = !s.management.skill_project_menu
+                    .on_press(move |s: &mut Workspace| {
+                        s.management.skill_project_menu =
+                            if s.management.skill_project_menu.as_deref() == Some(&toggle_name) {
+                                None
+                            } else {
+                                Some(toggle_name.clone())
+                            };
                     }),
             )
-            .open(self.skill_project_menu)
-            .on_close(|s: &mut Workspace| s.management.skill_project_menu = false);
-        for (project, label) in std::iter::once((None, "All projects".to_owned()))
-            .chain(projects.into_iter().map(|(id, name)| (Some(id), name)))
-        {
+            .open(self.skill_project_menu.as_deref() == Some(name))
+            .on_close(|s: &mut Workspace| s.management.skill_project_menu = None);
+        for project in std::iter::once(None).chain(projects.iter().map(Some)) {
+            let id = project.map(|p| string(p, "id").to_owned());
+            let caption = project.map_or("All projects", |p| string(p, "name"));
+            let checked = id
+                .as_ref()
+                .map_or(selected.is_empty(), |id| selected.contains(id));
+            let mut next = selected.clone();
+            if let Some(id) = id {
+                if checked {
+                    next.retain(|p| p != &id);
+                } else {
+                    next.push(id);
+                }
+            } else {
+                next.clear();
+            }
+            let name = name.to_owned();
             menu = menu.item(
-                MenuItem::new(label)
-                    .checked(self.skill_project == project)
+                MenuItem::new(caption)
+                    .checked(checked)
                     .disabled(self.busy)
                     .on_select(move |s: &mut Workspace| {
-                        s.management.skill_project_menu = false;
-                        s.management.skill_project = project.clone();
+                        s.management.skill_project_menu = None;
+                        send(
+                            s,
+                            json!({"action":"skills.projects","name":name,"projects":next}),
+                        );
                     }),
             );
         }
