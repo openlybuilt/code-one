@@ -136,6 +136,34 @@ fn stamp(ms: i64) -> String {
         .unwrap_or_default()
 }
 
+/// Run before taking the database lock: a user may leave the dialog open.
+pub fn pick_skill(request: &Value) -> Result<Value, String> {
+    let path = match request["action"].as_str() {
+        Some("skills.pick_file") => skills::picker::pick(false).map_err(|e| e.to_string())?,
+        Some("skills.pick_folder") => skills::picker::pick(true).map_err(|e| e.to_string())?,
+        Some("skills.inspect") => Some(PathBuf::from(
+            request["path"]
+                .as_str()
+                .ok_or("Missing selected skill path")?,
+        )),
+        _ => return Err("Unknown skill picker".into()),
+    };
+    let selected = path
+        .map(|path| {
+            let path = skills::source_path(&path).map_err(|e| e.to_string())?;
+            let name = path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|p| p.to_str())
+                .filter(|name| skills::valid_name(name).is_ok())
+                .unwrap_or("");
+            Ok::<_, String>(json!({"name":name,"path":path}))
+        })
+        .transpose()?;
+    Ok(json!({"page":"skills","action":request["action"],
+        "project":request["project"],"picked":selected}))
+}
+
 pub fn dispatch(db: &mut Connection, request: Value) -> Result<Value, String> {
     let action = request["action"].as_str().unwrap_or_default().to_owned();
     if action.starts_with("tasks.") {

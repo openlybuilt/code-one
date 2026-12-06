@@ -114,6 +114,18 @@ impl Management {
         self.busy = false;
         self.error.clear();
         self.confirm = None;
+        if matches!(
+            reply["action"].as_str(),
+            Some("skills.pick_file" | "skills.pick_folder" | "skills.inspect")
+        ) {
+            if let Some(path) = reply["picked"]["path"].as_str() {
+                self.path = TextEdit::new(path);
+                if self.name.text.trim().is_empty() {
+                    self.name = TextEdit::new(string(&reply["picked"], "name"));
+                }
+            }
+            return;
+        }
         match reply["action"].as_str() {
             Some("skills.register") => {
                 self.name.clear();

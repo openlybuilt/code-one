@@ -9,6 +9,7 @@ use std::{
 use thiserror::Error;
 
 mod files;
+pub(crate) mod picker;
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -93,18 +94,29 @@ fn bind(db: &Connection, name: &str, path: &Path) -> Result<Skill> {
 /// Register the exact selected SKILL.md. After registration, symlink replacements are rejected.
 pub fn register(db: &mut Connection, name: &str, path: &Path) -> Result<Skill> {
     valid_name(name)?;
+    let path = source_path(path)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let skill = bind(&tx, name, &path)?;
+    tx.commit()?;
+    Ok(skill)
+}
+
+/// Resolve one selected skill folder or file without registering it.
+pub(crate) fn source_path(path: &Path) -> Result<PathBuf> {
+    let path = if path.is_dir() {
+        path.join("SKILL.md")
+    } else {
+        path.to_owned()
+    };
     if !path.is_absolute() || path.file_name() != Some("SKILL.md".as_ref()) {
         return Err(Error::Invalid(
-            "Select an absolute path ending in SKILL.md".into(),
+            "Choose a SKILL.md file or a folder containing SKILL.md.".into(),
         ));
     }
     let parent = path.parent().unwrap().canonicalize()?;
     let path = parent.join("SKILL.md");
     files::read(&path)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let skill = bind(&tx, name, &path)?;
-    tx.commit()?;
-    Ok(skill)
+    Ok(path)
 }
 
 pub fn list(db: &Connection) -> Result<Vec<Skill>> {
