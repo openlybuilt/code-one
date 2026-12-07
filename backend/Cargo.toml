@@ -31,6 +31,8 @@ chrono-tz = "0.10"
 croner = { version = "5.0.1", default-features = false, features = ["chrono"] }
 ureq = {version = "3", default-features = false, features = ["json","rustls"]}
 url = "2"
+roxmltree = "0.21"
+scraper = { version = "0.24", default-features = false }
 tungstenite = {version = "0.28", default-features = false, features = ["handshake"]}
 
 [target.'cfg(unix)'.dependencies]

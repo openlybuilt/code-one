@@ -181,6 +181,10 @@ impl Permissions {
                 Some("read_file") => "Read file",
                 Some("edit_file") => "Replace file contents",
                 Some("run_command") => "Run command",
+                Some("git_read") => "Inspect Git",
+                Some("web_search") => "Search the web",
+                Some("fetch_url") => "Read webpage",
+                Some("github_read") => "Read GitHub",
                 Some("save_skill") => "Save project skill",
                 Some("read_plan") => "Read plan document",
                 Some("write_plan") => "Save plan document",
@@ -231,6 +235,11 @@ impl Permissions {
                 );
             }
             let op = &r["proposal"];
+            for field in ["query", "url", "endpoint", "operation", "reference"] {
+                if let Some(value) = op[field].as_str() {
+                    card = card.child(note(value).w_full().wrap_anywhere());
+                }
+            }
             if let Some(name) = op["name"].as_str() {
                 card = card.child(note(format!(".opencode/skills/{name}/SKILL.md")));
             }

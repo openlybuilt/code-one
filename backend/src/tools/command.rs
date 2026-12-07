@@ -15,7 +15,12 @@ pub(super) fn run(_: &Path, _: &[String]) -> Result<Value> {
     Err("Unrestricted execution is unavailable on this host".into())
 }
 #[cfg(not(any(unix, windows)))]
-fn configured(_: &Path, _: &[String], _: &[(OsString, OsString)], _: Duration) -> Result<Value> {
+pub(super) fn configured(
+    _: &Path,
+    _: &[String],
+    _: &[(OsString, OsString)],
+    _: Duration,
+) -> Result<Value> {
     Err("Sandboxed execution is unavailable on this host".into())
 }
 
@@ -25,7 +30,7 @@ pub(super) fn run(cwd: &Path, args: &[String]) -> Result<Value> {
 }
 
 #[cfg(unix)]
-fn configured(
+pub(super) fn configured(
     cwd: &Path,
     args: &[String],
     env: &[(OsString, OsString)],

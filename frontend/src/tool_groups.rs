@@ -128,7 +128,7 @@ fn receipt(message: &Message) -> (&str, &str) {
         .unwrap_or(("tool", "recorded"))
 }
 fn summary(messages: &[Message]) -> (String, usize, usize) {
-    let mut counts = [0usize; 7];
+    let mut counts = [0usize; 11];
     let (mut failed, mut refused) = (0, 0);
     for message in messages {
         let (name, status) = receipt(message);
@@ -139,7 +139,11 @@ fn summary(messages: &[Message]) -> (String, usize, usize) {
             "read_plan" => 3,
             "write_plan" => 4,
             "save_skill" => 5,
-            _ => 6,
+            "git_read" => 6,
+            "web_search" => 7,
+            "fetch_url" => 8,
+            "github_read" => 9,
+            _ => 10,
         }] += 1;
         failed += usize::from(status == "failed");
         refused += usize::from(status == "refused");
@@ -151,6 +155,10 @@ fn summary(messages: &[Message]) -> (String, usize, usize) {
         "plan read",
         "plan save",
         "skill save",
+        "Git inspection",
+        "web search",
+        "webpage read",
+        "GitHub read",
         "tool call",
     ];
     let label = counts

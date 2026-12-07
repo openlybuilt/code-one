@@ -1,7 +1,11 @@
 //! Host-owned actions. Unrestricted execution requires an independently armed session.
 //! The model/provider interface never has access to begin, set_mode or native confirmation.
 mod command;
+mod git_read;
+mod read_command;
+mod research;
 mod updates;
+mod web_read;
 pub use updates::preview as progress_update;
 mod execute;
 mod plans;
@@ -213,7 +217,7 @@ impl Host {
         let mode = self.authorized_mode(db, task)?;
         let permissions = match mode {
             Mode::Manual => {
-                "Manual: explain, review, and show implementation code or complete examples in chat, including fenced code blocks. You may inspect granted files and directory listings with read-only tools. Never request tools to write or edit files, save plans or skills, or run commands that modify the computer. The human applies any suggested code."
+                "Manual: explain, review, and show implementation code or complete examples in chat, including fenced code blocks. You may inspect granted files, directory listings, Git history, status, and diffs with read-only tools. Never require Build just to inspect Git history. Never request tools to write or edit files, save plans or skills, or run commands that modify the computer. The human applies any suggested code."
             }
             Mode::Plan => {
                 "Planning: source folders remain read-only. Inspect granted files and directory listings; write design documents only with write_plan in the separate AI plans folder. Never edit project files or save skills."
@@ -225,30 +229,18 @@ impl Host {
                 "Read/write within granted folders: you CAN edit existing files with edit_file after reading their current revision. This session is NOT read-only. The host applies edits after human approval, independently of the provider's read-only scratch sandbox."
             }
         };
-        let Some(project) = scope::binding(db, task)? else {
-            return Ok(Some(format!(
-                "Current mode: {}. {permissions} {} No source folder is granted to this session. Ask the user to open a folder or select a project for source inspection; changing layouts does not grant access.",
-                mode.value(),
-                if mode == Mode::Plan {
-                    plans::instructions()
-                } else {
-                    ""
-                }
-            )));
+        let binding = scope::binding(db, task)?;
+        let project = binding.unwrap_or_default();
+        let start = if project.is_empty() {
+            None
+        } else {
+            scope::start(db, task, &project)?
         };
-        let start = scope::start(db, task, &project)?;
-        let roots = scope::roots(db, &project)?;
-        if roots.is_empty() {
-            return Ok(Some(format!(
-                "Current mode: {}. {permissions} {} This project has no enabled source folders. Ask the user to add one for source inspection.",
-                mode.value(),
-                if mode == Mode::Plan {
-                    plans::instructions()
-                } else {
-                    ""
-                }
-            )));
-        }
+        let roots = if project.is_empty() {
+            vec![]
+        } else {
+            scope::roots(db, &project)?
+        };
         let mut instructions = format!(
             "Current mode: {}. {permissions} To request exactly one tool, reply with a single JSON object matching {{\"code_one_update\":\"I’ll inspect the current files, then make the change.\",\"code_one_proposal\":{{\"tool\":\"read_file\",\"root\":0,\"path\":\"relative/file\"}}}}. {} Put code_one_update first when giving a brief progress message. It is optional between milestones; the next instruction says when an update is due. Describe actual work and findings in one or two sentences, without repeating a plan on every tool call. Never claim you executed an action before receiving its result. Root indexes and directories: {}. Reads and edits are limited to 64 KiB. ",
             mode.value(),
@@ -259,6 +251,11 @@ impl Host {
             },
             serde_json::to_string(&roots).map_err(e)?
         );
+        instructions.push_str("Use git_read with root, operation (log, show, status, diff), optional reference and path, and limit (1–100, default 20) to inspect Git without modifying it. Git history is available in Manual and Plan. If this folder has no .git directory, ask the user to open or add the original repository while staying in the current mode. ");
+        instructions.push_str(research::INSTRUCTIONS);
+        if roots.is_empty() {
+            instructions.push_str(" No local source folder is granted. Online research is still available. Ask the user to open or add a folder only for local file or Git inspection, while staying in Manual or Plan. ");
+        }
         if mode == Mode::Plan {
             instructions.push_str(plans::instructions());
             instructions.push(' ');
@@ -278,7 +275,7 @@ impl Host {
         } else if mode == Mode::Build {
             instructions.push_str("For run_command provide root and args, an array beginning with an executable followed by arguments, for example [\"cargo\",\"build\"], [\"cargo\",\"run\"], or [\"cargo\",\"test\"]. You CAN compile, run, test, create files, and install project dependencies in Build mode after human approval. Commands run in the selected root under an OS sandbox: workspace writes, normal toolchain reads, networking, and a separate build cache are allowed; unrelated personal files, credentials, and system changes are not. Use Build: Unrestricted only when the requested action actually requires access beyond this boundary. Commands have a five-minute timeout and bounded output. If the sandbox helper is missing or denies access, explain the specific issue; do not claim this session is read-only.");
         } else {
-            instructions.push_str("For run_command provide root and args as one of [\"pwd\"], [\"ls\"], [\"ls\",\"relative-directory\"], [\"wc\",\"-l\",\"relative-file\"]. These are read-only directory inspection commands. Editing, compiling, running, or testing project code requires the Agent layout with Build selected. Build modes are disabled in the Editor layout.");
+            instructions.push_str("For run_command provide root and args as one of [\"pwd\"], [\"ls\"], [\"ls\",\"relative-directory\"], [\"wc\",\"-l\",\"relative-file\"]. Read-only git log, git show <revision>, git status, and git diff are also supported; prefer git_read for bounded history and path filtering. Never recommend Build for these reads. Editing, compiling, running, or testing project code requires the Agent layout with Build selected. Build modes are disabled in the Editor layout.");
         }
         instructions.push_str(" For run_command the only fields are tool, root and args; never add timeout or other fields. Each argument is limited to 64 KiB and all arguments together to 128 KiB (24 KiB on Windows). Split larger work into successive actions. Build commands have a five-minute host timeout; do not launch persistent servers through this tool.");
         Ok(Some(instructions))
@@ -333,21 +330,29 @@ impl Host {
             return Err("The issuing run is no longer active".into());
         }
         let project = binding.unwrap_or_default();
-        let g = if matches!(p, Proposal::ReadPlan { .. } | Proposal::WritePlan { .. }) {
-            plans::for_run(&tx, task, run)?
+        let g = if p.online() {
+            None
+        } else if matches!(p, Proposal::ReadPlan { .. } | Proposal::WritePlan { .. }) {
+            Some(plans::for_run(&tx, task, run)?)
         } else {
-            scope::grant(&tx, &project, p.root())?
+            Some(scope::grant(&tx, &project, p.root())?)
         };
         if matches!(p, Proposal::SaveSkill { .. })
-            && scope::primary(&tx, &project)?.as_ref() != Some(&g.path)
+            && scope::primary(&tx, &project)?.as_ref() != g.as_ref().map(|g| &g.path)
         {
             return Err("Choose the project primary folder to save a skill".into());
         }
-        let root = g.path.to_str().ok_or("Invalid grant")?.to_owned();
+        let root = g
+            .as_ref()
+            .map(|g| g.path.to_str().ok_or("Invalid grant"))
+            .transpose()?
+            .unwrap_or("Online research")
+            .to_owned();
+        let identity = g.as_ref().map(|g| g.identity.as_str()).unwrap_or("online");
         expire(&tx)?;
         let id = uuid::Uuid::new_v4().to_string();
         let body = serde_json::to_string(&p).map_err(e)?;
-        tx.execute("INSERT INTO tool_review(id,task,run,project,root,identity,mode,proposal,state)VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'pending')",params![id,task,run,project,root,g.identity,m.value(),body]).map_err(e)?;
+        tx.execute("INSERT INTO tool_review(id,task,run,project,root,identity,mode,proposal,state)VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'pending')",params![id,task,run,project,root,identity,m.value(),body]).map_err(e)?;
         if let Some(update) = update.filter(|text| !text.is_empty()) {
             updates::record(&tx, task, run, update)?;
         }
@@ -462,6 +467,12 @@ impl Host {
                 return Err("Task mode or folder access changed".into());
             }
             p.validate(m)?;
+            if p.online() {
+                if root != "Online research" || identity != "online" {
+                    return Err("Research scope changed".into());
+                }
+                return Ok(None);
+            }
             let g = if matches!(p, Proposal::ReadPlan { .. } | Proposal::WritePlan { .. }) {
                 plans::for_run(&tx, task, &issuing_run)?
             } else {
@@ -475,7 +486,7 @@ impl Host {
             if g.path.to_str() != Some(&root) || g.identity != identity {
                 return Err("The folder grant changed".into());
             }
-            Ok(g)
+            Ok(Some(g))
         })();
         let g = match grant {
             Ok(g) => g,
