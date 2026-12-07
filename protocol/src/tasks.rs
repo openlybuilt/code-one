@@ -287,6 +287,8 @@ pub struct Message {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Run {
+    #[serde(default)]
+    pub segment: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<String>,
     pub revision: i64,

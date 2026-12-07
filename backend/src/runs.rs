@@ -185,7 +185,16 @@ pub fn snapshot(db: &Connection, id: &str) -> Result<Run, String> {
                     body.len() as f64 / 1024.
                 )
             });
+            let responses: i64 = db.query_row(
+                "SELECT count(*) FROM response_receipt WHERE run=?1",
+                [id],
+                |r| r.get(0),
+            )?;
+            let segment = responses
+                .saturating_sub(i64::from(state != "running"))
+                .max(0) as u64;
             Ok(Run {
+                segment,
                 progress,
                 id: r.get(0)?,
                 task: r.get(1)?,
@@ -194,9 +203,10 @@ pub fn snapshot(db: &Connection, id: &str) -> Result<Run, String> {
                     let text: String = r.get(3)?;
                     if text.trim_start().starts_with('{')
                         && (r.get::<_, String>(2)? == "running"
-                            || text.contains("\"code_one_proposal\""))
+                            || text.contains("\"code_one_proposal\"")
+                            || text.contains("\"code_one_update\""))
                     {
-                        String::new()
+                        tools::progress_update(&text).unwrap_or_default()
                     } else {
                         text
                     }

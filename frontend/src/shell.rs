@@ -1093,7 +1093,22 @@ fn assistant_reply(source: &str, streaming: bool, hit: Option<std::ops::Range<us
 fn live_reply(s: &Workspace) -> El {
     let Some(run) = &s.run else { return el() };
     if !run.text.is_empty() {
-        return assistant_reply(&run.text, s.running(), None);
+        let mut reply =
+            col()
+                .w_full()
+                .min_w(0.)
+                .child(assistant_reply(&run.text, s.running(), None));
+        if let Some(progress) = &run.progress {
+            reply = reply.child(
+                text(progress)
+                    .key("reply-status")
+                    .w_full()
+                    .wrap_anywhere()
+                    .font(kit().ty.caption())
+                    .color(palette().text_secondary),
+            );
+        }
+        return reply;
     }
     col().w_full().min_w(0.).items_start().child(
         text(if run.state == "awaiting_approval" {
