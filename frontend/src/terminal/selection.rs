@@ -114,6 +114,7 @@ pub(super) fn changed(s: &mut Workspace, change: &rune::SelectionChange, _: &mut
         tab.revision = None;
     }
     tab.selecting = selecting;
+    tab.dragging = selecting && change.dragging();
 }
 
 pub(super) fn clear(s: &mut Workspace, tx: &mut Tx) {
@@ -122,6 +123,7 @@ pub(super) fn clear(s: &mut Workspace, tx: &mut Tx) {
         && tab.selecting
     {
         tab.selecting = false;
+        tab.dragging = false;
         tab.viewport += 1;
         tab.revision = None;
     }

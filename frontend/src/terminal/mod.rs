@@ -15,6 +15,20 @@ pub(crate) fn paste(s: &mut Workspace, text: &str, tx: &mut Tx) {
     }
 }
 
+/// Keep a held terminal selection's wheel gesture on its original viewport.
+pub(crate) fn selection_wheel(s: &mut Workspace, ev: rune::WheelEvent, tx: &mut Tx) -> bool {
+    if s.editor_layout
+        && s.terminal_panel
+        && s.settings.is_none()
+        && tx.pressing()
+        && s.terminal.active_mut().is_some_and(|tab| tab.dragging)
+    {
+        view::wheel(s, ev, tx)
+    } else {
+        false
+    }
+}
+
 #[derive(Default)]
 struct Tab {
     number: usize,
@@ -22,6 +36,7 @@ struct Tab {
     workspace: String,
     screen: String,
     selecting: bool,
+    dragging: bool,
     cursor: Option<(u16, u16)>,
     cursor_hidden: bool,
     bracketed_paste: bool,
