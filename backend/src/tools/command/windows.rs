@@ -11,7 +11,7 @@ use std::{
 use win_custody::{Job, JobLimits, Launch, anonymous_pipe};
 
 const OUTPUT_LIMIT: usize = 32 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(30);
+const TIMEOUT: Duration = Duration::from_secs(300);
 
 fn capture(handle: OwnedHandle) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();

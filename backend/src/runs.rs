@@ -1,5 +1,6 @@
 //! Durable run state and a cancellation handle that never outlives the owning process.
 mod automatic;
+mod request_repair;
 use code_one_backend::{provider, skills, tools};
 use code_one_protocol::{
     response_usage::{ResponseUsage, RunDetails},
@@ -176,7 +177,16 @@ pub fn snapshot(db: &Connection, id: &str) -> Result<Run, String> {
         "SELECT id,task_id,state,body,error,revision FROM agent_run WHERE id=?1",
         [id],
         |r| {
+            let body: String = r.get(3)?;
+            let state: String = r.get(2)?;
+            let progress = (state == "running" && body.trim_start().starts_with('{')).then(|| {
+                format!(
+                    "Preparing action · {:.1} KiB received",
+                    body.len() as f64 / 1024.
+                )
+            });
             Ok(Run {
+                progress,
                 id: r.get(0)?,
                 task: r.get(1)?,
                 state: r.get(2)?,
@@ -418,7 +428,7 @@ impl Jobs {
         let Turn {
             id,
             task,
-            prompt,
+            mut prompt,
             which,
             host,
             model,
@@ -459,61 +469,89 @@ impl Jobs {
                     Some(_) => Err("The original provider account could not be verified. The tool result is saved in this task. Select an account and send a message to continue.".into())
                 }
             };
-            let policy = store
-                .lock()
-                .map_err(|_| "Storage unavailable".to_owned())
-                .and_then(|db| tools.context_for_provider(&db, &task, &id));
-            let result = policy
-                .map_err(provider::ChatError::Unavailable)
-                .and_then(|policy| {
-                    provider::stream_metered(
-                        &which,
-                        model.as_deref(),
-                        host.as_deref(),
-                        provider::Input {
-                            text: &prompt,
-                            pictures: &pictures,
-                            policy: policy.as_deref(),
-                        },
-                        &cancel,
-                        bind,
-                        collect,
-                    )
-                });
             let mut automatic = None;
-            if let Ok(mut db) = store.lock() {
-                let receipt = result
-                    .as_ref()
-                    .ok()
-                    .and_then(|usage| serde_json::to_string(usage).ok());
-                let (state, error) = match result {
-                    Ok(_) if !cancel.load(Ordering::Acquire) => {
-                        let body = db
-                            .query_row("SELECT body FROM agent_run WHERE id=?1", [&id], |r| {
-                                r.get::<_, String>(0)
-                            })
-                            .map_err(|e| e.to_string());
-                        match body.and_then(|body| tools.propose(&mut db, &task, &id, &body)) {
-                            Ok(Some(review)) => {
-                                if review.mode == tools::Mode::BuildUnrestricted {
-                                    automatic = Some(review.id);
+            for attempt in 0..=2 {
+                let policy = store
+                    .lock()
+                    .map_err(|_| "Storage unavailable".to_owned())
+                    .and_then(|db| tools.context_for_provider(&db, &task, &id));
+                let result = policy
+                    .map_err(provider::ChatError::Unavailable)
+                    .and_then(|policy| {
+                        provider::stream_metered(
+                            &which,
+                            model.as_deref(),
+                            host.as_deref(),
+                            provider::Input {
+                                text: &prompt,
+                                pictures: &pictures,
+                                policy: policy.as_deref(),
+                            },
+                            &cancel,
+                            bind,
+                            collect,
+                        )
+                    });
+                if let Ok(mut db) = store.lock() {
+                    let receipt = result
+                        .as_ref()
+                        .ok()
+                        .and_then(|usage| serde_json::to_string(usage).ok());
+                    let (state, error) = match result {
+                        Ok(_) if !cancel.load(Ordering::Acquire) => {
+                            let body = db
+                                .query_row("SELECT body FROM agent_run WHERE id=?1", [&id], |r| {
+                                    r.get::<_, String>(0)
+                                })
+                                .map_err(|e| e.to_string());
+                            match body.and_then(|body| tools.propose(&mut db, &task, &id, &body)) {
+                                Ok(Some(review)) => {
+                                    if review.mode == tools::Mode::BuildUnrestricted {
+                                        automatic = Some(review.id);
+                                    }
+                                    ("awaiting_approval", String::new())
                                 }
-                                ("awaiting_approval", String::new())
+                                Ok(None) => ("completed", String::new()),
+                                Err(e) => {
+                                    if attempt < 2
+                                        && tools::repairable_request(&e)
+                                        && !cancel.load(Ordering::Acquire)
+                                    {
+                                        match request_repair::prepare(
+                                            &mut db,
+                                            &id,
+                                            &prompt,
+                                            &e,
+                                            receipt.as_deref(),
+                                        ) {
+                                            Ok(next) => {
+                                                prompt = next;
+                                                jobs.1.notify_waiters();
+                                                continue;
+                                            }
+                                            Err(error) => {
+                                                eprintln!(
+                                                    "Could not retry invalid tool request: {error}"
+                                                );
+                                            }
+                                        }
+                                    }
+                                    ("failed", e)
+                                }
                             }
-                            Ok(None) => ("completed", String::new()),
-                            Err(e) => ("failed", e),
                         }
+                        Err(provider::ChatError::Unavailable(e)) => ("failed", e),
+                        _ => ("cancelled", String::new()),
+                    };
+                    if let Err(error) =
+                        finish_response(&mut db, &task, &id, state, &error, receipt.as_deref())
+                    {
+                        automatic = None;
+                        eprintln!("Could not save the provider response: {error}");
                     }
-                    Err(provider::ChatError::Unavailable(e)) => ("failed", e),
-                    _ => ("cancelled", String::new()),
-                };
-                if let Err(error) =
-                    finish_response(&mut db, &task, &id, state, &error, receipt.as_deref())
-                {
-                    automatic = None;
-                    eprintln!("Could not save the provider response: {error}");
+                    let _ = crate::activity::sync(&db, &logs, &task);
                 }
-                let _ = crate::activity::sync(&db, &logs, &task);
+                break;
             }
             jobs.1.notify_waiters();
             if let Ok(mut jobs) = jobs.0.lock()

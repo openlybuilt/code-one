@@ -21,7 +21,7 @@ fn configured(_: &Path, _: &[String], _: &[(OsString, OsString)], _: Duration) -
 
 #[cfg(unix)]
 pub(super) fn run(cwd: &Path, args: &[String]) -> Result<Value> {
-    configured(cwd, args, &[], Duration::from_secs(30))
+    configured(cwd, args, &[], Duration::from_secs(300))
 }
 
 #[cfg(unix)]

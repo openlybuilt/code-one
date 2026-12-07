@@ -1102,11 +1102,15 @@ fn live_reply(s: &Workspace) -> El {
     }
     col().w_full().min_w(0.).items_start().child(
         text(if run.state == "awaiting_approval" {
-            "Waiting for your approval…"
+            if s.permissions.draft_mode() == "build_unrestricted" {
+                "Running action…"
+            } else {
+                "Waiting for your approval…"
+            }
         } else if proposal {
             "Preparing action…"
         } else {
-            "Thinking"
+            run.progress.as_deref().unwrap_or("Thinking")
         })
         .key("reply-status")
         .w_full()
