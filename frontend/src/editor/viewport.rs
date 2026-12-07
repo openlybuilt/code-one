@@ -129,7 +129,13 @@ impl Viewport {
         }
     }
     pub fn paint(&self, path: &str, text: &str) -> Vec<Span> {
-        let Some(lang) = rune_kit::syntax::lang_for_path(path) else {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        let language = if name == ".env" || name.starts_with(".env.") {
+            Some("python")
+        } else {
+            rune_kit::syntax::lang_for_path(path)
+        };
+        let Some(lang) = language else {
             return vec![];
         };
         let band = if self.large { self.band.get() } else { 0 };
