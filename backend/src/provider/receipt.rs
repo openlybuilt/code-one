@@ -12,6 +12,7 @@ pub(super) fn model(value: &Value) -> Option<String> {
     .then(|| s.to_owned())
 }
 
+#[cfg(test)]
 pub(super) fn sample(result: &Value) -> ResponseUsage {
     let input = result["inputTokens"].as_u64();
     let output = result["outputTokens"].as_u64();
