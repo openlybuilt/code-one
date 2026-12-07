@@ -7,6 +7,25 @@ const MAXIMIZE: rune::Icon = rune::Icon {
     body: r#"<path d="M7 3H3V7M13 3H17V7M17 13V17H13M7 17H3V13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
+pub(super) fn wheel(s: &mut Workspace, ev: rune::WheelEvent, tx: &mut Tx) -> bool {
+    if ev.mods.ctrl || ev.mods.cmd || ev.touch || ev.dy.abs() <= ev.dx.abs() {
+        return false;
+    }
+    let Some(tab) = s.terminal.active_mut() else {
+        return false;
+    };
+    let mut at = tab.scroll.get();
+    if at.max[1] <= 0. {
+        return false;
+    }
+    // Use the same delta for normal scrolling and a held selection outside the panel.
+    at.offset[1] = (at.offset[1] - ev.dy * 2.).clamp(0., at.max[1]);
+    tab.scroll.set(at);
+    tx.scroll_to_instant(format!("terminal-scroll-{}", tab.id), 0., at.offset[1]);
+    tx.live_only();
+    true
+}
+
 impl Terminal {
     pub fn view(&self, _: &mut Cx<Workspace>) -> El {
         let p = crate::appearance::palette();
@@ -167,30 +186,7 @@ impl Terminal {
                         .min_h(0.)
                         .scroll(rune::ScrollSpec { stick_bottom: true })
                         .on_scroll_offset(move |at| position.set(at))
-                        .on_wheel(|s: &mut Workspace, ev, tx| {
-                            if ev.mods.ctrl || ev.mods.cmd || ev.touch || ev.dy.abs() <= ev.dx.abs()
-                            {
-                                return false;
-                            }
-                            let Some(tab) = s.terminal.active_mut() else {
-                                return false;
-                            };
-                            let mut at = tab.scroll.get();
-                            if at.max[1] <= 0. {
-                                return false;
-                            }
-                            // Scale the local viewport, not terminal input or other app panels.
-                            // Apply immediately; precise devices already provide momentum.
-                            at.offset[1] = (at.offset[1] - ev.dy * 2.).clamp(0., at.max[1]);
-                            tab.scroll.set(at);
-                            tx.scroll_to_instant(
-                                format!("terminal-scroll-{}", tab.id),
-                                0.,
-                                at.offset[1],
-                            );
-                            tx.live_only();
-                            true
-                        })
+                        .on_wheel(wheel)
                         .on_at_bottom_if(move |s: &mut Workspace, at| {
                             let Some(tab) = s.terminal.tabs.iter_mut().find(|t| t.id == id) else {
                                 return false;
