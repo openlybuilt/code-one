@@ -207,9 +207,10 @@ pub(crate) fn view(s: &Workspace, start: usize, end: usize) -> El {
     if end == task.messages.len() && s.running() {
         label = format!(
             "{} · {label}",
-            if s.run
-                .as_ref()
-                .is_some_and(|r| r.state == "awaiting_approval")
+            if s.permissions.draft_mode() != "build_unrestricted"
+                && s.run
+                    .as_ref()
+                    .is_some_and(|r| r.state == "awaiting_approval")
             {
                 "Waiting for approval"
             } else {
