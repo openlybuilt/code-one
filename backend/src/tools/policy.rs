@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 pub const MAX_CONTENT: usize = 64 * 1024;
+#[cfg(windows)]
+const MAX_COMMAND_BYTES: usize = 24 * 1024;
+#[cfg(not(windows))]
+const MAX_COMMAND_BYTES: usize = 128 * 1024;
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
@@ -155,8 +159,8 @@ impl Proposal {
                     || args.len() > 64
                     || args
                         .iter()
-                        .any(|a| a.len() > 4096 || !a.split(['\n', '\t']).all(valid_display))
-                    || args.iter().map(String::len).sum::<usize>() > 16384
+                        .any(|a| a.len() > 64 * 1024 || !a.split(['\n', '\t']).all(valid_display))
+                    || args.iter().map(String::len).sum::<usize>() > MAX_COMMAND_BYTES
                 {
                     return Err("Invalid command arguments".into());
                 }

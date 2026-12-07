@@ -36,6 +36,11 @@ pub struct Review {
 struct Envelope {
     code_one_proposal: Proposal,
 }
+/// Only protocol syntax/argument errors are safe to regenerate. Grant, identity and
+/// storage errors must stop the run rather than invite permission changes.
+pub fn repairable_request(error: &str) -> bool {
+    error.starts_with("Invalid tool request: ")
+}
 /// Startup only. Side effects cannot be retried following a backend interruption.
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS task_tool_mode(task TEXT PRIMARY KEY REFERENCES task(id) ON DELETE CASCADE,mode TEXT NOT NULL);
@@ -266,6 +271,7 @@ impl Host {
         } else {
             instructions.push_str("For run_command provide root and args as one of [\"pwd\"], [\"ls\"], [\"ls\",\"relative-directory\"], [\"wc\",\"-l\",\"relative-file\"]. These are read-only directory inspection commands. Editing, compiling, running, or testing project code requires the Agent layout with Build selected. Build modes are disabled in the Editor layout.");
         }
+        instructions.push_str(" For run_command the only fields are tool, root and args; never add timeout or other fields. Each argument is limited to 64 KiB and all arguments together to 128 KiB (24 KiB on Windows). Split larger work into successive actions. Build commands have a five-minute host timeout; do not launch persistent servers through this tool.");
         Ok(Some(instructions))
     }
     /// Call while the issuing run is still running. Ordinary text returns None. A model's
@@ -280,9 +286,12 @@ impl Host {
         if !response.trim_start().starts_with('{') {
             return Ok(None);
         }
-        if !serde_json::from_str::<Value>(response)
-            .ok()
-            .is_some_and(|v| v.get("code_one_proposal").is_some())
+        let candidate = response.trim_start().trim_start_matches('{').trim_start();
+        let parsed = serde_json::from_str::<Value>(response);
+        if !candidate.starts_with("\"code_one_proposal\"")
+            && !parsed
+                .as_ref()
+                .is_ok_and(|v| v.get("code_one_proposal").is_some())
         {
             return Ok(None);
         }
@@ -290,13 +299,19 @@ impl Host {
             return Err("Tool proposal exceeds its size limit".into());
         }
         let p = serde_json::from_str::<Envelope>(response)
-            .map_err(e)?
+            .map_err(|e| format!("Invalid tool request: {e}"))?
             .code_one_proposal;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(e)?;
         let m = self.authorized_mode(&tx, task)?;
-        p.validate(m)?;
+        p.validate(m).map_err(|e| {
+            if e == "Invalid command arguments" {
+                format!("Invalid tool request: {e}; split large scripts into smaller actions")
+            } else {
+                e
+            }
+        })?;
         let binding = scope::binding(&tx, task)?;
         let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_run r JOIN tool_run_policy p ON p.run=r.id AND p.task=r.task_id WHERE r.id=?1 AND r.task_id=?2 AND r.state='running' AND p.valid=1 AND p.mode=?3 AND p.project IS ?4)",params![run,task,m.value(),binding],|r|r.get(0)).map_err(e)?;
         if !valid {

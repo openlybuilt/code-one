@@ -1099,7 +1099,7 @@ fn live_reply(s: &Workspace) -> El {
         text(if run.state == "awaiting_approval" {
             "Waiting for your approval…"
         } else {
-            "Thinking"
+            run.progress.as_deref().unwrap_or("Thinking")
         })
         .key("reply-status")
         .w_full()
