@@ -133,7 +133,7 @@ fn summary(messages: &[Message]) -> (String, usize, usize) {
     for message in messages {
         let (name, status) = receipt(message);
         counts[match name {
-            "read_file" => 0,
+            "read_file" | "inspect_path" => 0,
             "edit_file" => 1,
             "run_command" => 2,
             "read_plan" => 3,
@@ -215,7 +215,7 @@ pub(crate) fn view(s: &Workspace, start: usize, end: usize) -> El {
     if end == task.messages.len() && s.running() {
         label = format!(
             "{} · {label}",
-            if s.permissions.draft_mode() != "build_unrestricted"
+            if !s.permissions.automatic()
                 && s.run
                     .as_ref()
                     .is_some_and(|r| r.state == "awaiting_approval")

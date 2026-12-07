@@ -549,7 +549,7 @@ impl Store {
             }
             Command::List { archived } => {
                 let mut query = db
-                    .prepare("SELECT t.id,t.title,p.project,coalesce(i.pinned,0),coalesce(i.unread,0),EXISTS(SELECT 1 FROM new_draft d WHERE d.task=t.id),EXISTS(SELECT 1 FROM agent_run a WHERE a.task_id=t.id AND a.state='awaiting_approval') AS needs_attention,t.updated_ms,r.created*1000 FROM task t LEFT JOIN agent_run r ON r.task_id=t.id AND r.state='running' LEFT JOIN task_project p ON p.task=t.id LEFT JOIN task_inbox i ON i.task=t.id WHERE t.archived=?1 ORDER BY needs_attention DESC,coalesce(i.pinned,0) DESC,t.rowid DESC")
+                    .prepare("SELECT t.id,t.title,p.project,coalesce(i.pinned,0),coalesce(i.unread,0),EXISTS(SELECT 1 FROM new_draft d WHERE d.task=t.id),EXISTS(SELECT 1 FROM agent_run a WHERE a.task_id=t.id AND a.state='awaiting_approval' AND NOT EXISTS(SELECT 1 FROM task_tool_mode m WHERE m.task=t.id AND m.mode IN ('manual_no_approval','build_unrestricted'))) AS needs_attention,t.updated_ms,r.created*1000 FROM task t LEFT JOIN agent_run r ON r.task_id=t.id AND r.state='running' LEFT JOIN task_project p ON p.task=t.id LEFT JOIN task_inbox i ON i.task=t.id WHERE t.archived=?1 ORDER BY needs_attention DESC,coalesce(i.pinned,0) DESC,t.rowid DESC")
                     .map_err(db_error)?;
                 let rows = query
                     .query_map([archived], |row| {
@@ -799,7 +799,7 @@ fn history_page(
 }
 fn conversation(db: &Connection, id: &str, page: Option<(i64, bool)>) -> Result<Reply, Failure> {
     let (title, draft, pinned, unread, parked, needs_attention, updated_ms, running_since_ms) = db
-        .query_row("SELECT t.title,t.draft,coalesce(i.pinned,0),coalesce(i.unread,0),EXISTS(SELECT 1 FROM new_draft d WHERE d.task=t.id),EXISTS(SELECT 1 FROM agent_run a WHERE a.task_id=t.id AND a.state='awaiting_approval'),t.updated_ms,r.created*1000 FROM task t LEFT JOIN agent_run r ON r.task_id=t.id AND r.state='running' LEFT JOIN task_inbox i ON i.task=t.id WHERE t.id=?1 AND t.archived<>2", [id], |r| {
+        .query_row("SELECT t.title,t.draft,coalesce(i.pinned,0),coalesce(i.unread,0),EXISTS(SELECT 1 FROM new_draft d WHERE d.task=t.id),EXISTS(SELECT 1 FROM agent_run a WHERE a.task_id=t.id AND a.state='awaiting_approval' AND NOT EXISTS(SELECT 1 FROM task_tool_mode m WHERE m.task=t.id AND m.mode IN ('manual_no_approval','build_unrestricted'))),t.updated_ms,r.created*1000 FROM task t LEFT JOIN agent_run r ON r.task_id=t.id AND r.state='running' LEFT JOIN task_inbox i ON i.task=t.id WHERE t.id=?1 AND t.archived<>2", [id], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
         })
         .optional()

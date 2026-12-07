@@ -68,6 +68,12 @@ impl Execution {
             .ok_or("A local folder grant is required")?;
         let ws = &grant.workspace;
         match &self.proposal {
+            Proposal::InspectPath {
+                path,
+                operation,
+                reference,
+                limit,
+            } => super::inspect_path::run(grant, path, operation, reference.as_deref(), *limit),
             Proposal::ReadPlan { path } => Ok(json!(
                 ws.read_bounded(0, path, MAX_CONTENT as u64).map_err(e)?
             )),

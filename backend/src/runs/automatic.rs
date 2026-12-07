@@ -1,4 +1,4 @@
-//! Execute already authorized unrestricted proposals through the same audited host path.
+//! Execute already authorized read-only or unrestricted proposals through the same audited host path.
 use super::*;
 
 impl Jobs {

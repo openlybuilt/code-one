@@ -47,6 +47,9 @@ impl Permissions {
     pub fn draft_mode(&self) -> &str {
         &self.mode
     }
+    pub(crate) fn automatic(&self) -> bool {
+        automatic_mode(&self.mode)
+    }
     pub fn new_task(&mut self) {
         let images = self.plans.images.take();
         *self = Self::default();
@@ -117,7 +120,13 @@ impl Permissions {
                 .role("menu")
                 .modal(true, |s: &mut Workspace| s.permissions.expanded = false)
                 .focus_return("agent-mode");
-            for m in ["plan", "manual", "build", "build_unrestricted"] {
+            for m in [
+                "plan",
+                "manual",
+                "manual_no_approval",
+                "build",
+                "build_unrestricted",
+            ] {
                 let detail = mode_label(m);
                 let selected = self.mode == m;
                 let disabled = self.busy
@@ -127,7 +136,9 @@ impl Permissions {
                 let choice = crate::composer::choice(detail, &format!("agent-mode-{m}"), selected)
                     .disabled(disabled)
                     .opacity(if disabled { 0.4 } else { 1. });
-                let choice = if editor && matches!(m, "build" | "build_unrestricted") {
+                let choice = if m == "manual_no_approval" {
+                    choice.help("Read any files and folders your OS account can access, without approvals. File writes remain disabled.")
+                } else if editor && matches!(m, "build" | "build_unrestricted") {
                     choice.help("ai coding is disabled in editor mode. do it yourself!")
                 } else {
                     choice
@@ -179,6 +190,7 @@ impl Permissions {
             let task = self.task.clone();
             let name = match r["kind"].as_str() {
                 Some("read_file") => "Read file",
+                Some("inspect_path") => "Inspect local path",
                 Some("edit_file") => "Replace file contents",
                 Some("run_command") => "Run command",
                 Some("git_read") => "Inspect Git",
@@ -223,7 +235,7 @@ impl Permissions {
                         .w_full()
                         .wrap_anywhere(),
                 );
-            if r["state"] == "executing" {
+            if r["state"] == "executing" || automatic_mode(r["mode"].as_str().unwrap_or_default()) {
                 area = area.child(card.child(note("Running…")));
                 continue;
             }
@@ -392,9 +404,13 @@ fn send(s: &mut Workspace, r: Value) {
         s.permissions_request(r);
     }
 }
+fn automatic_mode(mode: &str) -> bool {
+    matches!(mode, "manual_no_approval" | "build_unrestricted")
+}
 fn mode_label(mode: &str) -> &'static str {
     match mode {
         "manual" => "Manual",
+        "manual_no_approval" => "Manual: No approval",
         "plan" => "Plan",
         "build_unrestricted" => "Build: Unrestricted",
         _ => "Build",

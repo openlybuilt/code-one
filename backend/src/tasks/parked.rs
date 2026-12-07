@@ -46,7 +46,7 @@ pub(super) fn park(
     if uuid::Uuid::parse_str(id).is_err()
         || text.is_empty()
         || !code_one_protocol::pastes::draft_fits(text)
-        || !matches!(mode, "manual" | "plan" | "build")
+        || !matches!(mode, "manual" | "manual_no_approval" | "plan" | "build")
     {
         return Err(invalid("Invalid new session draft"));
     }

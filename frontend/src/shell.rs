@@ -1117,7 +1117,7 @@ fn live_reply(s: &Workspace) -> El {
     }
     col().w_full().min_w(0.).items_start().child(
         text(if run.state == "awaiting_approval" {
-            if s.permissions.draft_mode() == "build_unrestricted" {
+            if s.permissions.automatic() {
                 "Running action…"
             } else {
                 "Waiting for your approval…"
