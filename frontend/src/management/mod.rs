@@ -34,6 +34,10 @@ pub struct Management {
     confirm: Option<String>,
     name: TextEdit,
     path: TextEdit,
+    skill_project_menu: Option<String>,
+    register_picked: bool,
+    #[cfg(not(target_os = "macos"))]
+    skill_picker: bool,
     schedule: schedules::Form,
     before: Option<i64>,
     result: Value,
@@ -50,6 +54,26 @@ pub struct Management {
 }
 
 impl Management {
+    pub(crate) fn picked_registration(&mut self) -> Option<Value> {
+        if !self.register_picked || self.page != Page::Skills || self.busy {
+            return None;
+        }
+        self.register_picked = false;
+        Some(self.prepare(json!({"action":"skills.register",
+            "name":self.name.text.trim(),"path":self.path.text})))
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn skill_picked(
+        &mut self,
+        project: Option<String>,
+        path: Option<std::path::PathBuf>,
+    ) -> Option<Value> {
+        if self.page != Page::Skills || self.project != project {
+            return None;
+        }
+        self.busy = false;
+        path.map(|path| self.prepare(json!({"action":"skills.inspect","path":path})))
+    }
     /// Call before opening a page, with the persistent id of the current project.
     pub fn set_project(&mut self, project: Option<String>) {
         if self.project != project {
@@ -114,6 +138,17 @@ impl Management {
         self.busy = false;
         self.error.clear();
         self.confirm = None;
+        if matches!(
+            reply["action"].as_str(),
+            Some("skills.pick_file" | "skills.pick_folder" | "skills.inspect")
+        ) {
+            if let Some(path) = reply["picked"]["path"].as_str() {
+                self.path = TextEdit::new(path);
+                self.name = TextEdit::new(string(&reply["picked"], "name"));
+                self.register_picked = true;
+            }
+            return;
+        }
         match reply["action"].as_str() {
             Some("skills.register") => {
                 self.name.clear();
@@ -187,7 +222,7 @@ impl Management {
             } else {
                 None
             });
-        if self.page != Page::Tasks {
+        if self.page == Page::Automations {
             header = header.child(
                 button("Refresh", "management-refresh")
                     .disabled(self.busy)
@@ -204,7 +239,7 @@ impl Management {
             scroll = scroll.child(label("Loading…"));
         }
         scroll = scroll.child(match self.page {
-            Page::Skills => self.skills_view(),
+            Page::Skills => self.skills_view(overlays),
             Page::Automations => self.schedules_view(),
             Page::Tasks => self.tasks_view(overlays),
         });
