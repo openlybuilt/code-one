@@ -107,6 +107,19 @@ impl Execution {
                     SaveResult::Conflict { .. } => Err("File changed while saving".into()),
                 }
             }
+            Proposal::GitRead {
+                operation,
+                reference,
+                path,
+                limit,
+                ..
+            } => super::git_read::run(
+                &self.grant,
+                operation,
+                reference.as_deref(),
+                path.as_deref(),
+                *limit,
+            ),
             Proposal::RunCommand { args, .. } if self.mode == Mode::BuildUnrestricted => {
                 super::command::run(&self.grant.path, args)
             }
@@ -114,6 +127,10 @@ impl Execution {
                 super::command::scoped(&self.grant, args)
             }
             Proposal::RunCommand { args, .. } => match args[0].as_str() {
+                "git" => {
+                    let (operation, reference, limit) = super::git_read::from_args(args)?;
+                    super::git_read::run(&self.grant, operation, reference, None, limit)
+                }
                 "pwd" => Ok(json!({"directory":self.grant.path})),
                 "ls" => {
                     let list = ws

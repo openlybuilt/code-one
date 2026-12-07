@@ -181,6 +181,7 @@ impl Permissions {
                 Some("read_file") => "Read file",
                 Some("edit_file") => "Replace file contents",
                 Some("run_command") => "Run command",
+                Some("git_read") => "Inspect Git",
                 Some("save_skill") => "Save project skill",
                 Some("read_plan") => "Read plan document",
                 Some("write_plan") => "Save plan document",

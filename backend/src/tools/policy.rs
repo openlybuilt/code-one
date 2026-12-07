@@ -64,6 +64,16 @@ pub enum Proposal {
         name: String,
         content: String,
     },
+    GitRead {
+        root: usize,
+        operation: String,
+        #[serde(default)]
+        reference: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default = "super::git_read::default_limit")]
+        limit: u16,
+    },
     RunCommand {
         root: usize,
         args: Vec<String>,
@@ -76,7 +86,8 @@ impl Proposal {
             Self::ReadFile { root, .. }
             | Self::EditFile { root, .. }
             | Self::SaveSkill { root, .. }
-            | Self::RunCommand { root, .. } => *root,
+            | Self::RunCommand { root, .. }
+            | Self::GitRead { root, .. } => *root,
         }
     }
     pub fn kind(&self) -> &'static str {
@@ -86,6 +97,7 @@ impl Proposal {
             Self::ReadFile { .. } => "read_file",
             Self::EditFile { .. } => "edit_file",
             Self::RunCommand { .. } => "run_command",
+            Self::GitRead { .. } => "git_read",
             Self::SaveSkill { .. } => "save_skill",
         }
     }
@@ -154,6 +166,15 @@ impl Proposal {
                 }
                 Ok(())
             }
+            Self::GitRead {
+                operation,
+                reference,
+                path,
+                limit,
+                ..
+            } => {
+                super::git_read::validate(operation, reference.as_deref(), path.as_deref(), *limit)
+            }
             Self::RunCommand { args, .. } => {
                 if args.is_empty()
                     || args.len() > 64
@@ -182,6 +203,9 @@ impl Proposal {
                     return Err("Unrestricted execution is unavailable on this host".into());
                     #[cfg(any(unix, windows))]
                     return Ok(());
+                }
+                if args[0] == "git" {
+                    return super::git_read::from_args(args).map(|_| ());
                 }
                 match args.as_slice(){
      [cmd] if cmd=="pwd"||cmd=="ls"=>Ok(()),
