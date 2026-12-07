@@ -1,12 +1,8 @@
 //! The backend owns the undo deadline. Each toast can only undo the session it names.
-use crate::{
-    Workspace,
-    appearance::kit,
-    shell::{button, ghost},
-};
+use crate::{Workspace, appearance::kit, shell::ghost};
 use code_one_protocol::tasks::{Command, Reply};
 use rune::{El, Tx, col, row, text};
-use rune_kit::{Dialog, Toast, ToastRegion};
+use rune_kit::{Button, ButtonVariant, Dialog, Toast, ToastRegion};
 #[derive(Default)]
 pub(super) struct State {
     asked: Option<(String, String)>,
@@ -163,8 +159,17 @@ pub(super) fn layer(s: &Workspace, overlays: &mut Vec<El>) {
                 .on_press(cancel),
         )
         .child(
-            button("Delete session", "delete-session-confirm")
+            Button::new("Delete session")
+                .variant(ButtonVariant::Danger)
+                .label_with(|font, _| {
+                    text("Delete session")
+                        .font(font)
+                        .color(crate::appearance::color("state-fg-danger"))
+                })
+                .build(kit())
+                .key("delete-session-confirm")
                 .fill(crate::appearance::color("state-bg-danger"))
+                .border(1., crate::appearance::color("state-border-danger"))
                 .disabled(!s.connected || s.deletion.sending || dirty(s, id))
                 .on_press(confirm),
         );
