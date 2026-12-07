@@ -31,7 +31,6 @@ struct Tab {
     viewport: u64,
     cols: u16,
     rows: u16,
-    desired: (u16, u16),
     exited: bool,
     queued: String,
     status: String,
@@ -49,6 +48,7 @@ pub struct Terminal {
     maximized: bool,
     height: f32,
     available_height: f32,
+    dimensions: (u16, u16),
     cursor_on: bool,
     blink_at: f64,
     tabs: Vec<Tab>,
@@ -227,16 +227,15 @@ impl Terminal {
         let read_busy = self.pending.values().any(|p| {
             p.id == id && matches!(p.op.as_str(), "read" | "wait") && p.viewport == viewport
         });
+        // The panel keeps its layout node when tabs change. Its viewport is shared;
+        // a newly active PTY must inherit it even when no layout callback runs.
+        let desired = self.dimensions;
         let tab = self.active_mut()?;
         let workspace = tab.workspace.clone();
         let (op, payload) = if !tab.queued.is_empty() && !input_busy && !tab.exited {
             ("input", json!({"text":std::mem::take(&mut tab.queued)}))
-        } else if tab.desired.0 > 0
-            && tab.desired != (tab.rows, tab.cols)
-            && !resize_busy
-            && !tab.exited
-        {
-            (tab.rows, tab.cols) = tab.desired;
+        } else if desired.0 > 0 && desired != (tab.rows, tab.cols) && !resize_busy && !tab.exited {
+            (tab.rows, tab.cols) = desired;
             ("resize", json!({"rows":tab.rows,"cols":tab.cols}))
         } else {
             if tab.selecting || read_busy || tab.away || (tab.exited && tab.revision.is_some()) {
