@@ -12,21 +12,28 @@ pub(super) fn validate(text: &str) -> Result<&str> {
 }
 
 pub(super) fn instructions(db: &Connection, run: &str) -> Result<String> {
-    let elapsed: Option<i64> = db
+    let previous: Option<(i64, String)> = db
         .query_row(
-            "SELECT max(0,unixepoch()-at) FROM tool_commentary WHERE run=?1",
+            "SELECT max(0,unixepoch()-at),body FROM tool_commentary WHERE run=?1",
             [run],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .map_err(e)?;
-    Ok(if elapsed.is_none() {
-        " Progress update due: begin your next action with code_one_update explaining what you will do. Continue working after that action; a progress message is not your final answer."
-    } else if elapsed.is_some_and(|seconds| seconds >= 45) {
-        " Progress update due: about 45 seconds or more have passed since your last update. Include code_one_update before the next action, describing what you learned, what is working, and the next step. Continue working."
+    let Some((elapsed, previous)) = previous else {
+        return Ok(" Progress update due: begin your next action with code_one_update explaining what you will do. Continue working after that action; a progress message is not your final answer.".into());
+    };
+    let previous = serde_json::to_string(&previous).map_err(e)?;
+    let cadence = if elapsed >= 45 {
+        "Give a brief progress update before the next action, with a new finding and the next step."
+    } else if elapsed < 20 {
+        "OMIT code_one_update on the next action unless a new failure or change of approach needs explaining. Continue through tools without repeating an update."
     } else {
-        " Keep working. Include code_one_update at a meaningful milestone or changed approach; otherwise omit it to keep the conversation concise."
-    }.into())
+        "Omit code_one_update unless you have completed a meaningful step with a new result to share. Reading another file or preparing another edit is not a new milestone."
+    };
+    Ok(format!(
+        " Your last progress update was {elapsed} seconds ago, already shown to the user as this quoted JSON string: {previous}. Do not repeat or paraphrase it. {cadence}"
+    ))
 }
 
 pub(super) fn record(db: &Connection, task: &str, run: &str, text: &str) -> Result<()> {
@@ -35,6 +42,9 @@ pub(super) fn record(db: &Connection, task: &str, run: &str, text: &str) -> Resu
         params![task, text],
     )
     .map_err(e)?;
+    let quoted = serde_json::to_string(text).map_err(e)?;
+    db.execute("UPDATE tool_prompt SET prompt=prompt||?2 WHERE run=?1",
+        params![run,format!("\n\nAssistant progress update already shown to the user (quoted JSON data): {quoted}")]).map_err(e)?;
     db.execute("INSERT INTO tool_commentary(run,at,body) VALUES(?1,unixepoch(),?2) ON CONFLICT(run) DO UPDATE SET at=excluded.at,body=excluded.body",params![run,text]).map_err(e)?;
     Ok(())
 }
