@@ -64,6 +64,15 @@ pub enum Proposal {
         name: String,
         content: String,
     },
+    WebSearch {
+        query: String,
+    },
+    FetchUrl {
+        url: String,
+    },
+    GithubRead {
+        endpoint: String,
+    },
     GitRead {
         root: usize,
         operation: String,
@@ -82,13 +91,23 @@ pub enum Proposal {
 impl Proposal {
     pub(super) fn root(&self) -> usize {
         match self {
-            Self::ReadPlan { .. } | Self::WritePlan { .. } => 0,
+            Self::ReadPlan { .. }
+            | Self::WritePlan { .. }
+            | Self::WebSearch { .. }
+            | Self::FetchUrl { .. }
+            | Self::GithubRead { .. } => 0,
             Self::ReadFile { root, .. }
             | Self::EditFile { root, .. }
             | Self::SaveSkill { root, .. }
             | Self::RunCommand { root, .. }
             | Self::GitRead { root, .. } => *root,
         }
+    }
+    pub(super) fn online(&self) -> bool {
+        matches!(
+            self,
+            Self::WebSearch { .. } | Self::FetchUrl { .. } | Self::GithubRead { .. }
+        )
     }
     pub fn kind(&self) -> &'static str {
         match self {
@@ -98,11 +117,17 @@ impl Proposal {
             Self::EditFile { .. } => "edit_file",
             Self::RunCommand { .. } => "run_command",
             Self::GitRead { .. } => "git_read",
+            Self::WebSearch { .. } => "web_search",
+            Self::FetchUrl { .. } => "fetch_url",
+            Self::GithubRead { .. } => "github_read",
             Self::SaveSkill { .. } => "save_skill",
         }
     }
     pub(super) fn validate(&self, mode: Mode) -> Result<()> {
         match self {
+            Self::WebSearch { query } => super::research::query(query),
+            Self::FetchUrl { url } => super::web_read::validate(url).map(|_| ()),
+            Self::GithubRead { endpoint } => super::research::endpoint(endpoint).map(|_| ()),
             Self::ReadPlan { path } | Self::WritePlan { path, .. } => {
                 if mode != Mode::Plan {
                     return Err("Plan documents require Plan mode".into());

@@ -106,6 +106,8 @@ pub(super) fn run(
             format!("-{limit}"),
             "--format=%H %aI %s".into(),
             "--no-show-signature".into(),
+            "--no-ext-diff".into(),
+            "--no-textconv".into(),
             reference.unwrap_or("HEAD").into(),
         ]),
         "show" => args.extend([
@@ -135,6 +137,8 @@ pub(super) fn run(
     }
     args.extend(["--".into(), path.unwrap_or(".").into()]);
     let env: Vec<(OsString, OsString)> = [
+        ("GIT_DIR", ".git"),
+        ("GIT_WORK_TREE", "."),
         ("GIT_CONFIG_NOSYSTEM", "1"),
         (
             "GIT_CONFIG_GLOBAL",

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 pub struct Execution {
     pub(super) id: String,
     pub(super) proposal: Proposal,
-    pub(super) grant: Grant,
+    pub(super) grant: Option<Grant>,
     pub(super) mode: Mode,
 }
 pub struct Completed {
@@ -18,12 +18,14 @@ pub struct Completed {
 }
 impl Execution {
     pub fn execute_with_db(self, db: &std::sync::Mutex<rusqlite::Connection>) -> Completed {
-        if let Proposal::SaveSkill { name, content, .. } = &self.proposal {
+        if let (Proposal::SaveSkill { name, content, .. }, Some(grant)) =
+            (&self.proposal, &self.grant)
+        {
             let result = db.lock().map_err(e).and_then(|mut db| {
                 crate::skills::save_at_handle(
                     &mut db,
-                    &self.grant.path,
-                    self.grant.handle,
+                    &grant.path,
+                    grant.handle.try_clone().map_err(e)?,
                     name,
                     content,
                 )
@@ -57,7 +59,14 @@ impl Execution {
         }
     }
     fn perform(&self) -> Result<Value> {
-        let ws = &self.grant.workspace;
+        if self.proposal.online() {
+            return super::research::run(&self.proposal);
+        }
+        let grant = self
+            .grant
+            .as_ref()
+            .ok_or("A local folder grant is required")?;
+        let ws = &grant.workspace;
         match &self.proposal {
             Proposal::ReadPlan { path } => Ok(json!(
                 ws.read_bounded(0, path, MAX_CONTENT as u64).map_err(e)?
@@ -80,9 +89,7 @@ impl Execution {
                         .map_err(e)?
                         .revision
                 };
-                Ok(
-                    json!({"path":self.grant.path.join(path),"revision":revision,"bytes":content.len()}),
-                )
+                Ok(json!({"path":grant.path.join(path),"revision":revision,"bytes":content.len()}))
             }
             Proposal::SaveSkill { .. } => {
                 Err("Skill registration requires an authenticated store".into())
@@ -114,24 +121,27 @@ impl Execution {
                 limit,
                 ..
             } => super::git_read::run(
-                &self.grant,
+                grant,
                 operation,
                 reference.as_deref(),
                 path.as_deref(),
                 *limit,
             ),
             Proposal::RunCommand { args, .. } if self.mode == Mode::BuildUnrestricted => {
-                super::command::run(&self.grant.path, args)
+                super::command::run(&grant.path, args)
             }
             Proposal::RunCommand { args, .. } if self.mode == Mode::Build => {
-                super::command::scoped(&self.grant, args)
+                super::command::scoped(grant, args)
             }
+            Proposal::WebSearch { .. }
+            | Proposal::FetchUrl { .. }
+            | Proposal::GithubRead { .. } => unreachable!("handled before filesystem access"),
             Proposal::RunCommand { args, .. } => match args[0].as_str() {
                 "git" => {
                     let (operation, reference, limit) = super::git_read::from_args(args)?;
-                    super::git_read::run(&self.grant, operation, reference, None, limit)
+                    super::git_read::run(grant, operation, reference, None, limit)
                 }
-                "pwd" => Ok(json!({"directory":self.grant.path})),
+                "pwd" => Ok(json!({"directory":grant.path})),
                 "ls" => {
                     let list = ws
                         .list(0, args.get(1).map(String::as_str).unwrap_or(""))
