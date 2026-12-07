@@ -1,4 +1,4 @@
-//! Host-owned, one-use tool approvals. Model output can only become a pending proposal.
+//! Host-owned actions. Unrestricted execution requires an independently armed session.
 //! The model/provider interface never has access to begin, set_mode or native confirmation.
 mod command;
 mod execute;
@@ -134,7 +134,7 @@ impl Host {
         self.armed.lock().map_err(e)?.remove(task);
         Ok(())
     }
-    /// Human operation only. The caller must present an independent native OS confirmation,
+    /// Human operation only. The caller must present an independent native-app confirmation,
     /// verify a local-desktop origin, and call only after the user explicitly accepts.
     pub fn enable_after_native_confirmation(&self, db: &mut Connection, task: &str) -> Result<()> {
         #[cfg(not(any(unix, windows)))]
@@ -204,7 +204,10 @@ impl Host {
             Mode::Plan => {
                 "Planning: source folders remain read-only. Inspect granted files and directory listings; write design documents only with write_plan in the separate AI plans folder. Never edit project files or save skills."
             }
-            Mode::Build | Mode::BuildUnrestricted => {
+            Mode::BuildUnrestricted => {
+                "Unrestricted: execute host actions automatically without asking for individual approval. The user has already enabled computer access for this session. Use the host tool bridge; its recorded results confirm execution."
+            }
+            Mode::Build => {
                 "Read/write within granted folders: you CAN edit existing files with edit_file after reading their current revision. This session is NOT read-only. The host applies edits after human approval, independently of the provider's read-only scratch sandbox."
             }
         };
@@ -233,8 +236,13 @@ impl Host {
             )));
         }
         let mut instructions = format!(
-            "Current mode: {}. {permissions} To request exactly one tool, reply with a single JSON object matching {{\"code_one_proposal\":{{\"tool\":\"read_file\",\"root\":0,\"path\":\"relative/file\"}}}}. All actions require a separate human approval. Never claim you executed a pending action. Root indexes and directories: {}. Reads and edits are limited to 64 KiB. ",
+            "Current mode: {}. {permissions} To request exactly one tool, reply with a single JSON object matching {{\"code_one_proposal\":{{\"tool\":\"read_file\",\"root\":0,\"path\":\"relative/file\"}}}}. {} Never claim you executed an action before receiving its result. Root indexes and directories: {}. Reads and edits are limited to 64 KiB. ",
             mode.value(),
+            if mode == Mode::BuildUnrestricted {
+                "Host actions execute automatically in this armed session."
+            } else {
+                "Each action requires human approval."
+            },
             serde_json::to_string(&roots).map_err(e)?
         );
         if mode == Mode::Plan {
@@ -252,7 +260,7 @@ impl Host {
             instructions.push_str("When the user asks to save a skill, request tool save_skill with root 0, name and content (the complete SKILL.md). To edit an existing text file, use tool edit_file with root, path, expected_revision from a read, and content containing the entire new text. ");
         }
         if mode == Mode::BuildUnrestricted {
-            instructions.push_str("For run_command provide root and args, an array beginning with an absolute executable followed by arguments. Commands can affect files outside the project after local approval.");
+            instructions.push_str("For run_command provide root and args, an array beginning with an absolute executable followed by arguments. Commands can affect files outside the project and execute automatically under the already granted unrestricted permission.");
         } else if mode == Mode::Build {
             instructions.push_str("For run_command provide root and args, an array beginning with an executable followed by arguments, for example [\"cargo\",\"build\"], [\"cargo\",\"run\"], or [\"cargo\",\"test\"]. You CAN compile, run, test, create files, and install project dependencies in Build mode after human approval. Commands run in the selected root under an OS sandbox: workspace writes, normal toolchain reads, networking, and a separate build cache are allowed; unrelated personal files, credentials, and system changes are not. Use Build: Unrestricted only when the requested action actually requires access beyond this boundary. Commands have a five-minute timeout and bounded output. If the sandbox helper is missing or denies access, explain the specific issue; do not claim this session is read-only.");
         } else {
@@ -353,6 +361,19 @@ impl Host {
         Ok(
             json!({"task":task,"mode":mode,"reviews":reviews,"plans":plans::list(task).unwrap_or_default()}),
         )
+    }
+    /// Backend worker only: reuse every immutable-proposal and grant check. No request
+    /// payload can enable this path; the native session must already be armed.
+    pub fn begin_automatic(
+        &self,
+        db: &mut Connection,
+        task: &str,
+        id: &str,
+    ) -> Result<Option<Execution>> {
+        if self.authorized_mode(db, task)? != Mode::BuildUnrestricted {
+            return Err("Automatic execution requires an armed unrestricted session".into());
+        }
+        self.begin(db, task, id, true, true)
     }
     /// Approve/refuse a stored immutable proposal by ID, without supplying any new tool arguments.
     /// Persist the executing transition before returning an Execution. Release the DB lock before execute().

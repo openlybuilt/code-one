@@ -153,7 +153,9 @@ impl Proposal {
             Self::RunCommand { args, .. } => {
                 if args.is_empty()
                     || args.len() > 64
-                    || args.iter().any(|a| a.len() > 4096 || !valid_display(a))
+                    || args
+                        .iter()
+                        .any(|a| a.len() > 4096 || !a.split(['\n', '\t']).all(valid_display))
                     || args.iter().map(String::len).sum::<usize>() > 16384
                 {
                     return Err("Invalid command arguments".into());

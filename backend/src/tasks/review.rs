@@ -80,9 +80,12 @@ impl Store {
                 if action == "tools.arm" && !native {
                     return Err(invalid("Use the native app to enable unrestricted mode"));
                 }
+                // A confirmed native-app modal is the consent UI in current clients.
+                // Older native clients retain the OS-dialog fallback.
                 if action == "tools.arm"
+                    && r["confirmed"] != true
                     && !confirm(
-                        "Allow unrestricted agent proposals for this task? Each command requires individual approval and can access this computer with your OS account.",
+                        "Enable Build: Unrestricted for this session? Actions will run automatically without further approval and can access this computer with your OS account. Switching modes or restarting Code: One revokes this permission.",
                     )?
                 {
                     return snapshot();
@@ -106,7 +109,7 @@ impl Store {
                     .as_str()
                     .ok_or_else(|| invalid("Missing proposal ID"))?;
                 let approve = action == "tools.approve";
-                let selection = {
+                {
                     let db = self.0.lock().map_err(|_| invalid("Storage unavailable"))?;
                     if approve
                         && db
@@ -118,21 +121,15 @@ impl Store {
                         return Err(invalid("Restore this task before approving an action"));
                     }
 
-                    db.query_row("SELECT mode,proposal,root FROM tool_review WHERE id=?1 AND task=?2 AND state='pending'",params![id,task],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional().map_err(db_error)?.ok_or_else(||invalid("No pending review"))?
+                    db.query_row(
+                        "SELECT 1 FROM tool_review WHERE id=?1 AND task=?2 AND state='pending'",
+                        params![id, task],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .optional()
+                    .map_err(db_error)?
+                    .ok_or_else(|| invalid("No pending review"))?
                 };
-                if approve && selection.0 == "build_unrestricted" {
-                    if !native {
-                        return Err(invalid(
-                            "Use the native app to approve an unrestricted action",
-                        ));
-                    }
-                    if !confirm(&format!(
-                        "Approve this unrestricted action with your OS account?\nFolder: {}\n{}",
-                        selection.2, selection.1
-                    ))? {
-                        return snapshot();
-                    }
-                }
                 let execution = {
                     let mut db = self.0.lock().map_err(|_| invalid("Storage unavailable"))?;
                     let exec = self

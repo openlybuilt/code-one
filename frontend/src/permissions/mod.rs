@@ -1,15 +1,18 @@
 //! The host routes these requests exclusively as authenticated human UI commands. Only
 //! the local desktop can request a second, native confirmation for unrestricted access.
 use crate::Workspace;
-use rune::{Cx, El, ScrollSpec, col, el, row, text, tok};
+use rune::{Cx, El, ScrollSpec, col, icon, row, text, tok};
+use rune_theme_opencode::icons as glyph;
 use serde_json::{Value, json};
+mod confirm;
 mod plans;
-pub(crate) use plans::dialog;
+pub(crate) use confirm::dialog;
 
 pub struct Permissions {
     task: Option<String>,
     mode: String,
     expanded: bool,
+    confirm_unrestricted: Option<String>,
     editor_guarded: bool,
     busy: bool,
     reviews: Vec<Value>,
@@ -23,6 +26,7 @@ impl Default for Permissions {
             task: None,
             mode: "build".into(),
             expanded: false,
+            confirm_unrestricted: None,
             editor_guarded: false,
             busy: false,
             reviews: vec![],
@@ -50,6 +54,7 @@ impl Permissions {
     }
     pub fn open(&mut self, task: &str) -> Value {
         self.editor_guarded = false;
+        self.confirm_unrestricted = None;
         self.task = Some(task.to_owned());
         self.mode = "build".into();
         self.reviews.clear();
@@ -139,7 +144,7 @@ impl Permissions {
                         }
                         if let Some(task) = s.permissions.task.clone() {
                             if m == "build_unrestricted" {
-                                send(s, json!({"action":"tools.arm","task":task}));
+                                s.permissions.confirm_unrestricted = Some(task);
                             } else {
                                 send(s, json!({"action":"tools.set_mode","task":task,"mode":m}));
                             }
@@ -156,7 +161,7 @@ impl Permissions {
     }
     pub fn review_view(&self, _cx: &mut Cx<Workspace>, editor: bool) -> El {
         let p = crate::appearance::palette();
-        let mut area = col().w_full().gap(6.);
+        let mut area = col().w_full().min_w(0.).gap(12.);
         if !self.error.is_empty() {
             area = area.child(
                 text(self.error.clone())
@@ -181,38 +186,89 @@ impl Permissions {
                 Some("write_plan") => "Save plan document",
                 _ => "Agent action",
             };
+            let k = crate::appearance::kit();
             let mut card = col()
+                .key(format!("approval-{id}"))
                 .w_full()
-                .padding(10.)
-                .gap(7.)
-                .radius(6.)
-                .fill(p.card)
-                .child(text(name).font(tok::type_::BODY).color(p.text));
-            card = card.child(note(format!(
-                "{} • {}",
-                mode_label(r["mode"].as_str().unwrap_or_default()),
-                r["root"].as_str().unwrap_or_default()
-            )));
+                .min_w(0.)
+                .padding(14.)
+                .gap(10.)
+                .radius(10.)
+                .fill(k.c.layer_01)
+                .border(1., k.c.border_base)
+                .child(
+                    row()
+                        .gap(8.)
+                        .items_center()
+                        .child(
+                            icon(
+                                if r["kind"] == "run_command" {
+                                    &glyph::TERMINAL
+                                } else {
+                                    &glyph::EDIT
+                                },
+                                16.,
+                            )
+                            .color(k.c.icon_accent),
+                        )
+                        .child(text(name).font(tok::type_::BODY).color(p.text)),
+                )
+                .child(note(mode_label(r["mode"].as_str().unwrap_or_default())))
+                .child(
+                    note(r["root"].as_str().unwrap_or_default())
+                        .w_full()
+                        .wrap_anywhere(),
+                );
             if r["state"] == "executing" {
                 area = area.child(card.child(note("Running…")));
                 continue;
             }
             if let Some(destination) = r["destination"].as_str() {
-                card = card.child(note(format!("Result goes to {destination}")));
+                card = card.child(
+                    note(format!("Result shared with {destination}"))
+                        .w_full()
+                        .wrap_anywhere(),
+                );
             }
             let op = &r["proposal"];
             if let Some(name) = op["name"].as_str() {
                 card = card.child(note(format!(".opencode/skills/{name}/SKILL.md")));
             }
             if let Some(path) = op["path"].as_str() {
-                card = card.child(note(path));
+                card = card.child(note(path).w_full().wrap_anywhere());
             }
             if let Some(args) = op["args"].as_array() {
-                card = card.child(note("Executable and arguments")).child(
-                    text(serde_json::to_string_pretty(args).unwrap_or_default())
-                        .font(tok::type_::MONO_CAPTION)
-                        .color(p.text)
-                        .w_full(),
+                let command = args
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|arg| {
+                        if arg.chars().any(char::is_whitespace) || arg.contains(['\'', '\"']) {
+                            serde_json::to_string(arg).unwrap_or_default()
+                        } else {
+                            arg.to_owned()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                card = card.child(
+                    col()
+                        .w_full()
+                        .min_w(0.)
+                        .max_h(144.)
+                        .padding(10.)
+                        .radius(6.)
+                        .fill(k.c.bg_deep)
+                        .scroll(ScrollSpec {
+                            stick_bottom: false,
+                        })
+                        .child(
+                            text(command)
+                                .font(tok::type_::MONO_CAPTION)
+                                .color(p.text)
+                                .w_full()
+                                .wrap_anywhere()
+                                .selectable(true),
+                        ),
                 );
                 if r["mode"] == "build_unrestricted" {
                     card=card.child(note("This command runs with your OS account and can access files outside this project."));
@@ -220,7 +276,7 @@ impl Permissions {
             }
             if let Some(content) = op["content"].as_str() {
                 if let Some(rev) = op["expected_revision"].as_str() {
-                    card = card.child(note(format!("Expected revision {rev}")));
+                    card = card.child(note(format!("Revision {rev}")).w_full().wrap_anywhere());
                 }
                 card = card
                     .child(note(format!("New file contents • {} bytes", content.len())))
@@ -235,7 +291,9 @@ impl Permissions {
                                 text(content.to_owned())
                                     .font(tok::type_::MONO_CAPTION)
                                     .color(p.text)
-                                    .w_full(),
+                                    .w_full()
+                                    .wrap_anywhere()
+                                    .selectable(true),
                             ),
                     );
             }
@@ -269,14 +327,21 @@ impl Permissions {
             let allow = self.busy
                 || (editor && matches!(r["mode"].as_str(), Some("build" | "build_unrestricted")))
                 || (r["mode"] == "build_unrestricted" && cfg!(target_arch = "wasm32"));
-            let mut actions = row().gap(6.);
+            let mut actions = row().w_full().gap(8.).justify_end();
             for (a, caption, disabled) in [
+                ("tools.refuse", "Decline", self.busy),
                 ("tools.approve", "Approve once", allow),
-                ("tools.refuse", "Refuse", self.busy),
             ] {
                 let req = json!({"action":a,"task":task,"id":id});
                 actions = actions.child(
-                    btn(caption, &format!("{a}-{id}"))
+                    rune_kit::Button::new(caption)
+                        .variant(if a == "tools.approve" {
+                            rune_kit::ButtonVariant::Submit
+                        } else {
+                            rune_kit::ButtonVariant::Neutral
+                        })
+                        .build(k)
+                        .key(format!("{a}-{id}"))
                         .disabled(disabled)
                         .on_press(move |s: &mut Workspace| send(s, req.clone())),
                 );
@@ -293,6 +358,7 @@ pub(crate) fn enforce_editor(s: &mut Workspace) -> bool {
         s.permissions.editor_guarded = false;
         return false;
     }
+    s.permissions.confirm_unrestricted = None;
     if s.permissions.busy
         || s.permissions.editor_guarded
         || !matches!(s.permissions.mode.as_str(), "build" | "build_unrestricted")
@@ -331,15 +397,9 @@ fn note(s: impl Into<String>) -> El {
         .color(crate::appearance::palette().text_secondary)
 }
 fn btn(label: &str, key: &str) -> El {
-    let p = crate::appearance::palette();
-    el().key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .center()
-        .h(30.)
-        .px(9.)
-        .radius(5.)
-        .fill(p.control_off)
-        .child(text(label.to_owned()).font(tok::type_::LABEL).color(p.text))
+    rune_kit::Button::new(label)
+        .variant(rune_kit::ButtonVariant::Neutral)
+        .control_size(rune_kit::ControlSize::Regular)
+        .build(crate::appearance::kit())
+        .key(key)
 }
