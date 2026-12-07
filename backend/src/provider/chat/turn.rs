@@ -42,8 +42,27 @@ impl ChatThread {
         let mut flushed = Instant::now();
         let mut items = std::collections::HashMap::<String, String>::new();
         loop {
-            let frame = match self.rpc.next(deadline, cancel) {
-                Ok(frame) => frame,
+            let flush_at = if pending.is_empty() {
+                deadline
+            } else {
+                deadline.min(flushed + Duration::from_millis(16))
+            };
+            let next = self.rpc.next_until(flush_at, cancel).and_then(|frame| {
+                if frame.is_none() && Instant::now() >= deadline {
+                    Err("Local Codex did not respond in time.".into())
+                } else {
+                    Ok(frame)
+                }
+            });
+            let frame = match next {
+                Ok(Some(frame)) => frame,
+                Ok(None) => {
+                    on_text(&pending);
+                    pending.clear();
+                    delivered = true;
+                    flushed = Instant::now();
+                    continue;
+                }
                 Err(reason) => {
                     if let Some(turn) = &turn {
                         let _ = self
@@ -82,7 +101,7 @@ impl ChatThread {
                         }
                         items.entry(id.into()).or_default().push_str(delta);
                         pending.push_str(delta);
-                        if !delivered || flushed.elapsed() >= Duration::from_millis(32) {
+                        if !delivered || flushed.elapsed() >= Duration::from_millis(16) {
                             on_text(&pending);
                             pending.clear();
                             delivered = true;
