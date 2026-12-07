@@ -172,6 +172,16 @@ impl Store {
                 .map(Reply::Run)
                 .map_err(|e| invalid(&e));
         }
+        if let Command::Management { request } = &command
+            && matches!(
+                request["action"].as_str(),
+                Some("skills.pick_file" | "skills.pick_folder" | "skills.inspect")
+            )
+        {
+            return code_one_backend::management_api::pick_skill(request)
+                .map(Reply::Management)
+                .map_err(|e| invalid(&e));
+        }
         let folder = if let Command::Projects { request } = &command
             && matches!(
                 request["action"].as_str(),
