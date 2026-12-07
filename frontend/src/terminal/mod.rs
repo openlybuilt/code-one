@@ -20,7 +20,6 @@ pub(crate) fn selection_wheel(s: &mut Workspace, ev: rune::WheelEvent, tx: &mut 
     if s.editor_layout
         && s.terminal_panel
         && s.settings.is_none()
-        && tx.pressing()
         && s.terminal.active_mut().is_some_and(|tab| tab.dragging)
     {
         view::wheel(s, ev, tx)
