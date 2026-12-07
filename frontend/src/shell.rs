@@ -465,6 +465,7 @@ pub fn view(s: &Workspace, _cx: &mut Cx<Workspace>) -> El {
         ),
     )
     .on_paste(crate::terminal::paste)
+    .on_wheel(crate::terminal::selection_wheel)
 }
 
 const INTRO_FADE_OUT: &[rune::Beat] = &[
