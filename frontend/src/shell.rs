@@ -1092,7 +1092,12 @@ fn assistant_reply(source: &str, streaming: bool, hit: Option<std::ops::Range<us
 
 fn live_reply(s: &Workspace) -> El {
     let Some(run) = &s.run else { return el() };
-    if !run.text.is_empty() {
+    let body = run.text.trim_start();
+    // Host proposals are control messages; show their reviewed action card instead
+    // of flashing partial JSON as the provider streams it.
+    let proposal =
+        body.starts_with('{') && (body.len() < 32 || body.contains("\"code_one_proposal\""));
+    if !run.text.is_empty() && !proposal {
         let mut reply =
             col()
                 .w_full()
@@ -1117,6 +1122,8 @@ fn live_reply(s: &Workspace) -> El {
             } else {
                 "Waiting for your approval…"
             }
+        } else if proposal {
+            "Preparing action…"
         } else {
             run.progress.as_deref().unwrap_or("Thinking")
         })

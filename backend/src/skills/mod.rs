@@ -9,6 +9,7 @@ use std::{
 use thiserror::Error;
 
 mod files;
+pub(crate) mod picker;
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -92,19 +93,53 @@ fn bind(db: &Connection, name: &str, path: &Path) -> Result<Skill> {
 
 /// Register the exact selected SKILL.md. After registration, symlink replacements are rejected.
 pub fn register(db: &mut Connection, name: &str, path: &Path) -> Result<Skill> {
+    register_for_project(db, name, path, None)
+}
+
+pub fn register_for_project(
+    db: &mut Connection,
+    name: &str,
+    path: &Path,
+    project: Option<&str>,
+) -> Result<Skill> {
     valid_name(name)?;
+    let path = source_path(path)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(project) = project
+        && !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_project WHERE id=?1)",
+            [project],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Err(Error::Invalid(
+            "The selected project no longer exists.".into(),
+        ));
+    }
+    let skill = bind(&tx, name, &path)?;
+    if let Some(project) = project {
+        update_project_skill(&tx, project, name, true)?;
+    }
+    tx.commit()?;
+    Ok(skill)
+}
+
+/// Resolve one selected skill folder or file without registering it.
+pub(crate) fn source_path(path: &Path) -> Result<PathBuf> {
+    let path = if path.is_dir() {
+        path.join("SKILL.md")
+    } else {
+        path.to_owned()
+    };
     if !path.is_absolute() || path.file_name() != Some("SKILL.md".as_ref()) {
         return Err(Error::Invalid(
-            "Select an absolute path ending in SKILL.md".into(),
+            "Choose a SKILL.md file or a folder containing SKILL.md.".into(),
         ));
     }
     let parent = path.parent().unwrap().canonicalize()?;
     let path = parent.join("SKILL.md");
     files::read(&path)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let skill = bind(&tx, name, &path)?;
-    tx.commit()?;
-    Ok(skill)
+    Ok(path)
 }
 
 pub fn list(db: &Connection) -> Result<Vec<Skill>> {
@@ -257,6 +292,32 @@ pub fn unregister(db: &mut Connection, name: &str) -> Result<()> {
 }
 
 /// Update one project default without replacing concurrent changes to other defaults.
+/// An empty selection keeps the global skill available for explicit attachment.
+pub fn set_skill_projects(db: &mut Connection, name: &str, projects: &[String]) -> Result<()> {
+    if projects.len() > 1024 {
+        return Err(Error::Invalid("Choose up to 1024 projects.".into()));
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    lookup(&tx, name)?;
+    for project in projects {
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_project WHERE id=?1)",
+            [project],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(Error::Invalid(
+                "A selected project no longer exists.".into(),
+            ));
+        }
+    }
+    tx.execute("DELETE FROM project_skills WHERE name=?1", [name])?;
+    for project in projects {
+        update_project_skill(&tx, project, name, true)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 pub fn enable_for_project(
     db: &mut Connection,
     project: &str,

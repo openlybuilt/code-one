@@ -27,11 +27,18 @@ enum Action {
     #[serde(rename = "skills.list")]
     Skills,
     #[serde(rename = "skills.register")]
-    Register { name: String, path: PathBuf },
+    Register {
+        name: String,
+        path: PathBuf,
+        #[serde(default)]
+        attach_project: Option<String>,
+    },
     #[serde(rename = "skills.unregister")]
     Unregister { name: String },
     #[serde(rename = "skills.project")]
     ProjectSkill { name: String, enabled: bool },
+    #[serde(rename = "skills.projects")]
+    SkillProjects { name: String, projects: Vec<String> },
     #[serde(rename = "automations.list")]
     Automations,
     #[serde(rename = "automations.create")]
@@ -136,6 +143,48 @@ fn stamp(ms: i64) -> String {
         .unwrap_or_default()
 }
 
+/// Run before taking the database lock: a user may leave the dialog open.
+pub fn pick_skill(request: &Value) -> Result<Value, String> {
+    let path = match request["action"].as_str() {
+        Some("skills.pick_file") => skills::picker::pick(false).map_err(|e| e.to_string())?,
+        Some("skills.pick_folder") => skills::picker::pick(true).map_err(|e| e.to_string())?,
+        Some("skills.inspect") => Some(PathBuf::from(
+            request["path"]
+                .as_str()
+                .ok_or("Missing selected skill path")?,
+        )),
+        _ => return Err("Unknown skill picker".into()),
+    };
+    let selected = path
+        .map(|path| {
+            let path = skills::source_path(&path).map_err(|e| e.to_string())?;
+            let name = path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|p| p.to_str())
+                .unwrap_or("skill")
+                .chars()
+                .map(|c| {
+                    if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                        c
+                    } else {
+                        '-'
+                    }
+                })
+                .collect::<String>();
+            let name = name.trim_matches(|c: char| !c.is_alphanumeric());
+            let name = if name.is_empty() {
+                "skill"
+            } else {
+                &name[..name.floor_char_boundary(100.min(name.len()))]
+            };
+            Ok::<_, String>(json!({"name":name,"path":path}))
+        })
+        .transpose()?;
+    Ok(json!({"page":"skills","action":request["action"],
+        "project":request["project"],"picked":selected}))
+}
+
 pub fn dispatch(db: &mut Connection, request: Value) -> Result<Value, String> {
     let action = request["action"].as_str().unwrap_or_default().to_owned();
     if action.starts_with("tasks.") {
@@ -161,10 +210,16 @@ pub fn dispatch(db: &mut Connection, request: Value) -> Result<Value, String> {
         Action::Skills
         | Action::Register { .. }
         | Action::Unregister { .. }
+        | Action::SkillProjects { .. }
         | Action::ProjectSkill { .. } => {
             match command {
-                Action::Register { name, path } => {
-                    skills::register(db, &name, &path).map_err(|e| e.to_string())?;
+                Action::Register {
+                    name,
+                    path,
+                    attach_project,
+                } => {
+                    skills::register_for_project(db, &name, &path, attach_project.as_deref())
+                        .map_err(|e| e.to_string())?;
                 }
                 Action::Unregister { name } => {
                     skills::unregister(db, &name).map_err(|e| e.to_string())?;
@@ -178,13 +233,17 @@ pub fn dispatch(db: &mut Connection, request: Value) -> Result<Value, String> {
                     )
                     .map_err(|e| e.to_string())?;
                 }
+                Action::SkillProjects { name, projects } => {
+                    skills::set_skill_projects(db, &name, &projects).map_err(|e| e.to_string())?;
+                }
                 _ => {}
             }
             let selected = match project.as_deref() {
                 Some(p) => skills::project_skills(db, p).map_err(|e| e.to_string())?,
                 None => vec![],
             };
-            json!({"page":"skills","skills":skills::list(db).map_err(|e|e.to_string())?, "selected":selected})
+            json!({"page":"skills","skills":skills::list(db).map_err(|e|e.to_string())?, "selected":selected,
+                "projects":crate::projects::snapshot(db).map_err(|e|e.to_string())?["projects"]})
         }
         _ => {
             match command {

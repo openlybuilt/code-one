@@ -378,16 +378,21 @@ impl Jobs {
             prompt.push_str(&context);
             prompt.push_str("\n\n");
         }
-        if let Some(context) = tools::editor_context(&tx, task, editor.as_ref())? {
-            prompt.push_str(&context);
-        }
+        let editor_context = tools::editor_context(&tx, task, editor.as_ref())?;
         for skill in selected {
             prompt.push_str(&format!(
                 "Requested skill {}:\n{}\n\n",
                 skill.name, skill.markdown
             ));
         }
-        for (role, body) in history.iter().rev() {
+        for (index, (role, body)) in history.iter().enumerate().rev() {
+            // Keep the current working copy beside the latest question, after
+            // older turns that may discuss a different file or claim no code exists.
+            if index == 0
+                && let Some(context) = &editor_context
+            {
+                prompt.push_str(context);
+            }
             prompt.push_str(&format!("{role}: {body}\n\n"));
         }
         if prompt.len() > code_one_protocol::pastes::MAX_PROVIDER_BYTES {
