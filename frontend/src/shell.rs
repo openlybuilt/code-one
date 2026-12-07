@@ -1098,7 +1098,22 @@ fn live_reply(s: &Workspace) -> El {
     let proposal =
         body.starts_with('{') && (body.len() < 32 || body.contains("\"code_one_proposal\""));
     if !run.text.is_empty() && !proposal {
-        return assistant_reply(&run.text, s.running(), None);
+        let mut reply =
+            col()
+                .w_full()
+                .min_w(0.)
+                .child(assistant_reply(&run.text, s.running(), None));
+        if let Some(progress) = &run.progress {
+            reply = reply.child(
+                text(progress)
+                    .key("reply-status")
+                    .w_full()
+                    .wrap_anywhere()
+                    .font(kit().ty.caption())
+                    .color(palette().text_secondary),
+            );
+        }
+        return reply;
     }
     col().w_full().min_w(0.).items_start().child(
         text(if run.state == "awaiting_approval" {

@@ -1,6 +1,8 @@
 //! Host-owned actions. Unrestricted execution requires an independently armed session.
 //! The model/provider interface never has access to begin, set_mode or native confirmation.
 mod command;
+mod updates;
+pub use updates::preview as progress_update;
 mod execute;
 mod plans;
 mod policy;
@@ -34,6 +36,8 @@ pub struct Review {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope {
+    #[serde(default)]
+    code_one_update: Option<String>,
     code_one_proposal: Proposal,
 }
 /// Only protocol syntax/argument errors are safe to regenerate. Grant, identity and
@@ -52,6 +56,7 @@ pub fn schema(db: &Connection) -> Result<()> {
  UPDATE tool_run_policy SET valid=0 WHERE project=OLD.project AND valid=1 AND task IN(SELECT task FROM task_checkout); END;
  CREATE TABLE IF NOT EXISTS tool_review(id TEXT PRIMARY KEY,task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,run TEXT NOT NULL,project TEXT NOT NULL,root TEXT NOT NULL,identity TEXT NOT NULL,mode TEXT NOT NULL,proposal TEXT NOT NULL,state TEXT NOT NULL,output TEXT,created INTEGER NOT NULL DEFAULT(unixepoch()),updated INTEGER NOT NULL DEFAULT(unixepoch()));
  CREATE UNIQUE INDEX IF NOT EXISTS tool_one_pending ON tool_review(task) WHERE state IN ('pending','executing');
+ CREATE TABLE IF NOT EXISTS tool_commentary(run TEXT PRIMARY KEY REFERENCES agent_run(id) ON DELETE CASCADE,at INTEGER NOT NULL,body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS tool_event(sequence INTEGER PRIMARY KEY,review TEXT NOT NULL REFERENCES tool_review(id) ON DELETE CASCADE,at INTEGER NOT NULL DEFAULT(unixepoch()),state TEXT NOT NULL);
  CREATE TRIGGER IF NOT EXISTS tool_event_insert AFTER INSERT ON tool_review BEGIN INSERT INTO tool_event(review,state)VALUES(new.id,new.state); END;
  CREATE TRIGGER IF NOT EXISTS tool_event_update AFTER UPDATE OF state ON tool_review WHEN new.state!=old.state BEGIN INSERT INTO tool_event(review,state)VALUES(new.id,new.state); END;
@@ -198,7 +203,11 @@ impl Host {
                 "This run's mode or folder access changed. Send a new message to continue.".into(),
             );
         }
-        self.context(db, task)
+        let mut context = self.context(db, task)?;
+        if let Some(instructions) = &mut context {
+            instructions.push_str(&updates::instructions(db, run)?);
+        }
+        Ok(context)
     }
     pub fn context(&self, db: &Connection, task: &str) -> Result<Option<String>> {
         let mode = self.authorized_mode(db, task)?;
@@ -241,7 +250,7 @@ impl Host {
             )));
         }
         let mut instructions = format!(
-            "Current mode: {}. {permissions} To request exactly one tool, reply with a single JSON object matching {{\"code_one_proposal\":{{\"tool\":\"read_file\",\"root\":0,\"path\":\"relative/file\"}}}}. {} Never claim you executed an action before receiving its result. Root indexes and directories: {}. Reads and edits are limited to 64 KiB. ",
+            "Current mode: {}. {permissions} To request exactly one tool, reply with a single JSON object matching {{\"code_one_update\":\"I’ll inspect the current files, then make the change.\",\"code_one_proposal\":{{\"tool\":\"read_file\",\"root\":0,\"path\":\"relative/file\"}}}}. {} Put code_one_update first when giving a brief progress message. It is optional between milestones; the next instruction says when an update is due. Describe actual work and findings in one or two sentences, without repeating a plan on every tool call. Never claim you executed an action before receiving its result. Root indexes and directories: {}. Reads and edits are limited to 64 KiB. ",
             mode.value(),
             if mode == Mode::BuildUnrestricted {
                 "Host actions execute automatically in this armed session."
@@ -289,6 +298,7 @@ impl Host {
         let candidate = response.trim_start().trim_start_matches('{').trim_start();
         let parsed = serde_json::from_str::<Value>(response);
         if !candidate.starts_with("\"code_one_proposal\"")
+            && !candidate.starts_with("\"code_one_update\"")
             && !parsed
                 .as_ref()
                 .is_ok_and(|v| v.get("code_one_proposal").is_some())
@@ -298,9 +308,14 @@ impl Host {
         if response.len() > 512 * 1024 {
             return Err("Tool proposal exceeds its size limit".into());
         }
-        let p = serde_json::from_str::<Envelope>(response)
-            .map_err(|e| format!("Invalid tool request: {e}"))?
-            .code_one_proposal;
+        let envelope = serde_json::from_str::<Envelope>(response)
+            .map_err(|e| format!("Invalid tool request: {e}"))?;
+        let update = envelope
+            .code_one_update
+            .as_deref()
+            .map(updates::validate)
+            .transpose()?;
+        let p = envelope.code_one_proposal;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(e)?;
@@ -333,6 +348,9 @@ impl Host {
         let id = uuid::Uuid::new_v4().to_string();
         let body = serde_json::to_string(&p).map_err(e)?;
         tx.execute("INSERT INTO tool_review(id,task,run,project,root,identity,mode,proposal,state)VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'pending')",params![id,task,run,project,root,g.identity,m.value(),body]).map_err(e)?;
+        if let Some(update) = update.filter(|text| !text.is_empty()) {
+            updates::record(&tx, task, run, update)?;
+        }
         tx.commit().map_err(e)?;
         Ok(Some(Review {
             id,
