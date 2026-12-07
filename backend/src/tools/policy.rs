@@ -13,6 +13,7 @@ const MAX_COMMAND_BYTES: usize = 128 * 1024;
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     Manual,
+    ManualNoApproval,
     Plan,
     #[default]
     Build,
@@ -22,14 +23,19 @@ impl Mode {
     pub(super) fn value(self) -> &'static str {
         match self {
             Self::Manual => "manual",
+            Self::ManualNoApproval => "manual_no_approval",
             Self::Plan => "plan",
             Self::Build => "build",
             Self::BuildUnrestricted => "build_unrestricted",
         }
     }
+    pub fn automatic(self) -> bool {
+        matches!(self, Self::ManualNoApproval | Self::BuildUnrestricted)
+    }
     pub fn parse(s: &str) -> Result<Self> {
         match s {
             "manual" => Ok(Self::Manual),
+            "manual_no_approval" => Ok(Self::ManualNoApproval),
             "plan" => Ok(Self::Plan),
             "build" => Ok(Self::Build),
             "build_unrestricted" => Ok(Self::BuildUnrestricted),
@@ -64,6 +70,14 @@ pub enum Proposal {
         name: String,
         content: String,
     },
+    InspectPath {
+        path: String,
+        operation: String,
+        #[serde(default)]
+        reference: Option<String>,
+        #[serde(default = "super::git_read::default_limit")]
+        limit: u16,
+    },
     WebSearch {
         query: String,
     },
@@ -91,7 +105,8 @@ pub enum Proposal {
 impl Proposal {
     pub(super) fn root(&self) -> usize {
         match self {
-            Self::ReadPlan { .. }
+            Self::InspectPath { .. }
+            | Self::ReadPlan { .. }
             | Self::WritePlan { .. }
             | Self::WebSearch { .. }
             | Self::FetchUrl { .. }
@@ -111,6 +126,7 @@ impl Proposal {
     }
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::InspectPath { .. } => "inspect_path",
             Self::ReadPlan { .. } => "read_plan",
             Self::WritePlan { .. } => "write_plan",
             Self::ReadFile { .. } => "read_file",
@@ -125,6 +141,12 @@ impl Proposal {
     }
     pub(super) fn validate(&self, mode: Mode) -> Result<()> {
         match self {
+            Self::InspectPath {
+                path,
+                operation,
+                reference,
+                limit,
+            } => super::inspect_path::validate(mode, path, operation, reference.as_deref(), *limit),
             Self::WebSearch { query } => super::research::query(query),
             Self::FetchUrl { url } => super::web_read::validate(url).map(|_| ()),
             Self::GithubRead { endpoint } => super::research::endpoint(endpoint).map(|_| ()),
@@ -158,7 +180,7 @@ impl Proposal {
                 content,
                 ..
             } => {
-                if matches!(mode, Mode::Manual | Mode::Plan) {
+                if matches!(mode, Mode::Manual | Mode::ManualNoApproval | Mode::Plan) {
                     return Err("Manual and Plan modes can only inspect".into());
                 }
                 relative(path)?;
@@ -177,7 +199,8 @@ impl Proposal {
                 name,
                 content,
             } => {
-                if matches!(mode, Mode::Manual | Mode::Plan) || *root != 0 {
+                if matches!(mode, Mode::Manual | Mode::ManualNoApproval | Mode::Plan) || *root != 0
+                {
                     return Err(
                         "Saving a skill requires Build mode and the approved primary folder".into(),
                     );
@@ -242,7 +265,7 @@ impl Proposal {
         }
     }
 }
-fn valid_display(s: &str) -> bool {
+pub(super) fn valid_display(s: &str) -> bool {
     !s.chars().any(|c|c.is_control()||matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
 }
 pub(super) fn relative(s: &str) -> Result<()> {

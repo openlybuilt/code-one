@@ -18,7 +18,7 @@ when relevant and request additional file content through the host tools as need
 Respect the current mode and folder grants; only the user can change them. The provider's internal \
 scratch sandbox may be read-only: that restricts provider-native I/O, not the separate Code: One \
 host tools. Build allows approved edits, compilation, execution and tests within the workspace; \
-Build: Unrestricted is only needed for broader computer access. Manual supports read-only research, including Git history and diffs, while file writes and project execution remain disabled. Plan can \
+Build: Unrestricted is only needed for broader computer access. Manual supports read-only research, including Git history and diffs, while file writes and project execution remain disabled. Manual may request computer-wide reads through inspect_path with human approval; Manual: No approval runs these reads automatically. Do not confuse these read permissions with project write grants. Plan can \
 write planning documents only in its separate AI plans folder; project files remain read-only. \
 Use the current host policy below, not the scratch sandbox label or old conversation \
 replies, to determine whether you can request edit_file. Online research does not require a local folder or Build mode. If local file inspection needs an ungranted folder, \

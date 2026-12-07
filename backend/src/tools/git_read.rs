@@ -84,7 +84,7 @@ pub(super) fn run(
         .iter()
         .any(|e| e.name == ".git" && e.kind == "directory")
     {
-        return Err("This selected folder has no local Git repository directory. Open or add the original repository; you can stay in Manual mode. Linked worktrees can inspect the original repository through its granted root.".into());
+        return Err("This selected folder has no local Git repository directory. Inspect the original repository through inspect_path in Manual, or open/add its folder. Linked worktrees can inspect the original repository directory.".into());
     }
     let (_pin, cwd) = grant.workspace.shell_directory(0, "").map_err(super::e)?;
     let mut args = vec![

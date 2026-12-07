@@ -2,6 +2,7 @@
 //! The model/provider interface never has access to begin, set_mode or native confirmation.
 mod command;
 mod git_read;
+mod inspect_path;
 mod read_command;
 mod research;
 mod updates;
@@ -216,8 +217,8 @@ impl Host {
     pub fn context(&self, db: &Connection, task: &str) -> Result<Option<String>> {
         let mode = self.authorized_mode(db, task)?;
         let permissions = match mode {
-            Mode::Manual => {
-                "Manual: explain, review, and show implementation code or complete examples in chat, including fenced code blocks. You may inspect granted files, directory listings, Git history, status, and diffs with read-only tools. Never require Build just to inspect Git history. Never request tools to write or edit files, save plans or skills, or run commands that modify the computer. The human applies any suggested code."
+            Mode::Manual | Mode::ManualNoApproval => {
+                "Manual: explain, review, and show implementation code or complete examples in chat, including fenced code blocks. You may inspect local files, directory listings, Git history, status, and diffs with read-only tools, including paths outside project grants through inspect_path. Never require Build just to inspect Git history. Never request tools to write or edit files, save plans or skills, or run commands that modify the computer. The human applies any suggested code."
             }
             Mode::Plan => {
                 "Planning: source folders remain read-only. Inspect granted files and directory listings; write design documents only with write_plan in the separate AI plans folder. Never edit project files or save skills."
@@ -244,17 +245,23 @@ impl Host {
         let mut instructions = format!(
             "Current mode: {}. {permissions} To request exactly one tool, reply with a single JSON object matching {{\"code_one_update\":\"I’ll inspect the current files, then make the change.\",\"code_one_proposal\":{{\"tool\":\"read_file\",\"root\":0,\"path\":\"relative/file\"}}}}. {} Put code_one_update first when giving a brief progress message. It is optional between milestones; the next instruction says when an update is due. Describe actual work and findings in one or two sentences, without repeating a plan on every tool call. Never claim you executed an action before receiving its result. Root indexes and directories: {}. Reads and edits are limited to 64 KiB. ",
             mode.value(),
-            if mode == Mode::BuildUnrestricted {
-                "Host actions execute automatically in this armed session."
+            if mode.automatic() {
+                "Allowed host actions execute automatically without asking for approval. Never ask the user to approve them in chat. Manual: No approval retains all Manual read-only restrictions."
             } else {
                 "Each action requires human approval."
             },
             serde_json::to_string(&roots).map_err(e)?
         );
-        instructions.push_str("Use git_read with root, operation (log, show, status, diff), optional reference and path, and limit (1–100, default 20) to inspect Git without modifying it. Git history is available in Manual and Plan. If this folder has no .git directory, ask the user to open or add the original repository while staying in the current mode. ");
+        instructions.push_str("Use git_read with root, operation (log, show, status, diff), optional reference and path, and limit (1–100, default 20) to inspect Git without modifying it. Git history is available in Manual and Plan. If this folder has no .git directory, Manual can inspect the original repository through inspect_path; other scoped modes can ask the user to add the original repository. ");
         instructions.push_str(research::INSTRUCTIONS);
+        if matches!(
+            mode,
+            Mode::Manual | Mode::ManualNoApproval | Mode::BuildUnrestricted
+        ) {
+            instructions.push_str(inspect_path::INSTRUCTIONS);
+        }
         if roots.is_empty() {
-            instructions.push_str(" No local source folder is granted. Online research is still available. Ask the user to open or add a folder only for local file or Git inspection, while staying in Manual or Plan. ");
+            instructions.push_str(" No local source folder is granted. Online research is still available. Manual can use inspect_path for local inspection without opening a folder; other scoped modes need the user to open or add a source folder. ");
         }
         if mode == Mode::Plan {
             instructions.push_str(plans::instructions());
@@ -312,7 +319,7 @@ impl Host {
             .as_deref()
             .map(updates::validate)
             .transpose()?;
-        let p = envelope.code_one_proposal;
+        let mut p = envelope.code_one_proposal;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(e)?;
@@ -330,7 +337,13 @@ impl Host {
             return Err("The issuing run is no longer active".into());
         }
         let project = binding.unwrap_or_default();
-        let g = if p.online() {
+        inspect_path::normalize(&mut p)?;
+        let g = if let Proposal::InspectPath {
+            path, operation, ..
+        } = &p
+        {
+            Some(inspect_path::grant(path, operation)?)
+        } else if p.online() {
             None
         } else if matches!(p, Proposal::ReadPlan { .. } | Proposal::WritePlan { .. }) {
             Some(plans::for_run(&tx, task, run)?)
@@ -401,15 +414,15 @@ impl Host {
         )
     }
     /// Backend worker only: reuse every immutable-proposal and grant check. No request
-    /// payload can enable this path; the native session must already be armed.
+    /// payload can enable this path; the user must select an automatic mode first.
     pub fn begin_automatic(
         &self,
         db: &mut Connection,
         task: &str,
         id: &str,
     ) -> Result<Option<Execution>> {
-        if self.authorized_mode(db, task)? != Mode::BuildUnrestricted {
-            return Err("Automatic execution requires an armed unrestricted session".into());
+        if !self.authorized_mode(db, task)?.automatic() {
+            return Err("Select Manual: No approval or enable Build: Unrestricted first".into());
         }
         self.begin(db, task, id, true, true)
     }
@@ -473,7 +486,12 @@ impl Host {
                 }
                 return Ok(None);
             }
-            let g = if matches!(p, Proposal::ReadPlan { .. } | Proposal::WritePlan { .. }) {
+            let g = if let Proposal::InspectPath {
+                path, operation, ..
+            } = &p
+            {
+                inspect_path::grant(path, operation)?
+            } else if matches!(p, Proposal::ReadPlan { .. } | Proposal::WritePlan { .. }) {
                 plans::for_run(&tx, task, &issuing_run)?
             } else {
                 scope::grant(&tx, &project, p.root())?
