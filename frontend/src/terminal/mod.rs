@@ -5,7 +5,7 @@ mod resize;
 mod selection;
 mod view;
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::Duration};
+use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 pub(crate) use view::reopen_button;
 
 /// Root paste events have no text-input target when the terminal owns keyboard focus.
@@ -29,6 +29,7 @@ struct Tab {
     history: usize,
     away: bool,
     viewport: u64,
+    scroll: Rc<Cell<rune::ScrollPos>>,
     cols: u16,
     rows: u16,
     exited: bool,

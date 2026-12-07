@@ -110,6 +110,7 @@ impl Terminal {
         let mut pane = col().grow(1.).min_w(0.).min_h(0.).w_full();
         if let Some(tab) = self.tabs.iter().find(|t| t.id == self.active) {
             let id = tab.id.clone();
+            let position = tab.scroll.clone();
             let buffer = el()
                 .w_full()
                 .h((tab.history + tab.rows as usize) as f32 * 16. + 4.)
@@ -165,6 +166,31 @@ impl Terminal {
                         .h_full()
                         .min_h(0.)
                         .scroll(rune::ScrollSpec { stick_bottom: true })
+                        .on_scroll_offset(move |at| position.set(at))
+                        .on_wheel(|s: &mut Workspace, ev, tx| {
+                            if ev.mods.ctrl || ev.mods.cmd || ev.touch || ev.dy.abs() <= ev.dx.abs()
+                            {
+                                return false;
+                            }
+                            let Some(tab) = s.terminal.active_mut() else {
+                                return false;
+                            };
+                            let mut at = tab.scroll.get();
+                            if at.max[1] <= 0. {
+                                return false;
+                            }
+                            // Scale the local viewport, not terminal input or other app panels.
+                            // Apply immediately; precise devices already provide momentum.
+                            at.offset[1] = (at.offset[1] - ev.dy * 4.).clamp(0., at.max[1]);
+                            tab.scroll.set(at);
+                            tx.scroll_to_instant(
+                                format!("terminal-scroll-{}", tab.id),
+                                0.,
+                                at.offset[1],
+                            );
+                            tx.live_only();
+                            true
+                        })
                         .on_at_bottom_if(move |s: &mut Workspace, at| {
                             let Some(tab) = s.terminal.tabs.iter_mut().find(|t| t.id == id) else {
                                 return false;
