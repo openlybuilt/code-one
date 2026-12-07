@@ -181,7 +181,7 @@ impl Terminal {
                             }
                             // Scale the local viewport, not terminal input or other app panels.
                             // Apply immediately; precise devices already provide momentum.
-                            at.offset[1] = (at.offset[1] - ev.dy * 4.).clamp(0., at.max[1]);
+                            at.offset[1] = (at.offset[1] - ev.dy * 2.).clamp(0., at.max[1]);
                             tab.scroll.set(at);
                             tx.scroll_to_instant(
                                 format!("terminal-scroll-{}", tab.id),
