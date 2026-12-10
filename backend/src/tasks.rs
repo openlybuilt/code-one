@@ -755,10 +755,17 @@ fn export_session(path: &Path, id: &str) -> Result<Reply, Failure> {
     ))
 }
 fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
+    let role: String = row.get(1)?;
+    let body: String = row.get(2)?;
+    let text = if role == "assistant" {
+        code_one_backend::tools::response_text(&body, false).unwrap_or(body)
+    } else {
+        body
+    };
     Ok(Message {
         sequence: Some(row.get(0)?),
-        role: row.get(1)?,
-        text: row.get(2)?,
+        role,
+        text,
         attachments: sent_attachments::read(row, 3)?,
     })
 }

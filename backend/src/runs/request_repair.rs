@@ -10,7 +10,7 @@ pub(super) fn prepare(
 ) -> rusqlite::Result<String> {
     // The next delivery rechecks the frozen host policy and original account.
     let next = format!(
-        "{prompt}\n\nHost protocol correction: Your previous tool request was rejected before execution: {error}. No action from that request executed. Regenerate exactly one valid JSON object with code_one_proposal. For run_command use only tool, root and args, without timeout. Escape JSON strings correctly and close the object without extra brackets. Split long scripts into smaller successive actions. Do not claim success before receiving tool results."
+        "{prompt}\n\nHost protocol correction: Your previous tool request was rejected before execution: {error}. No action from that request executed. Regenerate exactly one valid JSON object with code_one_proposal. Put progress in code_one_update inside that object; do not write any prose or Markdown fences before or after it. For run_command use only tool, root and args, without timeout. Escape JSON strings correctly and close the object without extra brackets. Split long scripts into smaller successive actions. Do not claim success before receiving tool results."
     );
     let tx = db.transaction()?;
     let changed = tx.execute(
