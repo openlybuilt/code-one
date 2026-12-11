@@ -184,12 +184,10 @@ impl Terminal {
                 .on_layout_tx(|s: &mut Workspace, rect, _| {
                     let char_width =
                         rune::text::advance("M", TextStyle::new(12., 400.).lh(16.).mono());
-                    if let Some(tab) = s.terminal.active_mut() {
-                        tab.desired = (
-                            (((rect[3] - 4.) / 16.).floor() as u16).clamp(2, 200),
-                            (((rect[2] - 12.) / char_width).floor() as u16).clamp(8, 500),
-                        );
-                    }
+                    s.terminal.dimensions = (
+                        (((rect[3] - 4.) / 16.).floor() as u16).clamp(2, 200),
+                        (((rect[2] - 12.) / char_width).floor() as u16).clamp(8, 500),
+                    );
                 })
                 .on_press_tx(|_: &mut Workspace, tx| tx.focus("terminal-screen", false))
                 .on_focus_change(|s: &mut Workspace, focused, _| s.terminal.focused = focused)
