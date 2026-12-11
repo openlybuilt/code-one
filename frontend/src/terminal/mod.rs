@@ -5,13 +5,26 @@ mod resize;
 mod selection;
 mod view;
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::Duration};
+use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 pub(crate) use view::reopen_button;
 
 /// Root paste events have no text-input target when the terminal owns keyboard focus.
 pub(crate) fn paste(s: &mut Workspace, text: &str, tx: &mut Tx) {
     if s.terminal.focused {
         selection::paste(s, text, tx);
+    }
+}
+
+/// Keep a held terminal selection's wheel gesture on its original viewport.
+pub(crate) fn selection_wheel(s: &mut Workspace, ev: rune::WheelEvent, tx: &mut Tx) -> bool {
+    if s.editor_layout
+        && s.terminal_panel
+        && s.settings.is_none()
+        && s.terminal.active_mut().is_some_and(|tab| tab.dragging)
+    {
+        view::wheel(s, ev, tx)
+    } else {
+        false
     }
 }
 
@@ -22,6 +35,7 @@ struct Tab {
     workspace: String,
     screen: String,
     selecting: bool,
+    dragging: bool,
     cursor: Option<(u16, u16)>,
     cursor_hidden: bool,
     bracketed_paste: bool,
@@ -29,6 +43,7 @@ struct Tab {
     history: usize,
     away: bool,
     viewport: u64,
+    scroll: Rc<Cell<rune::ScrollPos>>,
     cols: u16,
     rows: u16,
     exited: bool,
