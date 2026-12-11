@@ -137,13 +137,23 @@ impl Rpc {
     }
 
     pub fn next(&mut self, deadline: Instant, cancel: &AtomicBool) -> Result<Value, Error> {
+        self.next_until(deadline, cancel)?
+            .ok_or_else(|| "Local Codex did not respond in time.".into())
+    }
+
+    /// A short read deadline lets callers flush text even when the provider pauses.
+    pub fn next_until(
+        &mut self,
+        deadline: Instant,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Value>, Error> {
         loop {
             if cancel.load(Ordering::Acquire) {
                 return Err(Error::Cancelled);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err("Local Codex did not respond in time.".into());
+                return Ok(None);
             }
             let value = match self
                 .messages
@@ -168,7 +178,7 @@ impl Rpc {
                 {
                     self.context_window = Some((thread.to_owned(), n));
                 }
-                return Ok(value);
+                return Ok(Some(value));
             }
         }
     }

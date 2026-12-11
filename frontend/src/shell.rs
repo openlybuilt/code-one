@@ -49,11 +49,12 @@ pub(super) const TITLEBAR_HEIGHT: f32 = if cfg!(target_arch = "wasm32") {
 
 pub fn view(s: &Workspace, _cx: &mut Cx<Workspace>) -> El {
     crate::appearance::set_dark(s.appearance.dark.unwrap_or_else(|| _cx.system_dark()));
-    _cx.reduced_motion(
-        s.appearance
-            .reduced_motion
-            .unwrap_or_else(|| _cx.system_reduced_motion()),
-    );
+    let reduced = s
+        .appearance
+        .reduced_motion
+        .unwrap_or_else(|| _cx.system_reduced_motion());
+    _cx.reduced_motion(reduced);
+    s.reply_stream.reduced_motion(reduced);
     let p = palette();
     let insets = _cx.chrome_insets();
     let mac = cfg!(target_os = "macos") && insets.leading > 0.;
@@ -1054,7 +1055,7 @@ pub(crate) fn reply_markdown(
         }))
         .selectable(true)
         .streaming(streaming)
-        .reveal(0.12)
+        .reveal(0.16)
         .scroll_wide(true)
         .wrap_anywhere(true)
         .tasks_read_only()
@@ -1099,11 +1100,11 @@ fn live_reply(s: &Workspace) -> El {
     let proposal =
         body.starts_with('{') && (body.len() < 32 || body.contains("\"code_one_proposal\""));
     if !run.text.is_empty() && !proposal {
-        let mut reply =
-            col()
-                .w_full()
-                .min_w(0.)
-                .child(assistant_reply(&run.text, s.running(), None));
+        let mut reply = col().w_full().min_w(0.).child(assistant_reply(
+            s.reply_stream.text(run),
+            s.running(),
+            None,
+        ));
         if let Some(progress) = &run.progress {
             reply = reply.child(
                 text(progress)

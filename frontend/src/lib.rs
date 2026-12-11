@@ -16,6 +16,7 @@ mod picked_file;
 mod pictures;
 mod projects;
 mod providers;
+mod reply_stream;
 mod session_delete;
 mod session_export;
 mod session_import;
@@ -86,6 +87,7 @@ pub struct Workspace {
     providers: providers::Providers,
     permissions: permissions::Permissions,
     run: Option<code_one_protocol::tasks::Run>,
+    reply_stream: reply_stream::Stream,
     now: f64,
     next_run_check: f64,
     watching: Option<(String, i64)>,
@@ -536,6 +538,7 @@ impl Workspace {
                                             )
                                     });
                             let task = run.task.clone();
+                            self.reply_stream.receive(self.run.as_ref(), &run, self.now);
                             self.run = Some(run);
                             self.next_run_check = self.now;
                             if reload {
@@ -864,6 +867,14 @@ fn poll(s: &mut Workspace, now: f64, tx: &mut Tx) -> bool {
         }
         s.handle(event);
         changed = true;
+    }
+    if let Some(run) = &s.run {
+        changed |= s.reply_stream.tick(
+            run,
+            now,
+            s.settings.is_none() && s.activity.is_none() && (!s.editor_layout || s.agent_panel),
+            tx,
+        );
     }
     tool_groups::remember_reply(s);
     changed |= s.status.tick(tx);
