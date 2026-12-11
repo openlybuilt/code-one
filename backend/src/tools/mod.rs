@@ -4,6 +4,8 @@ mod command;
 mod git_read;
 mod inspect_path;
 mod read_command;
+mod response;
+pub use response::text as response_text;
 mod research;
 mod updates;
 mod web_read;
@@ -243,7 +245,7 @@ impl Host {
             scope::roots(db, &project)?
         };
         let mut instructions = format!(
-            "Current mode: {}. {permissions} To request exactly one tool, reply with a single JSON object matching {{\"code_one_update\":\"I’ll inspect the current files, then make the change.\",\"code_one_proposal\":{{\"tool\":\"read_file\",\"root\":0,\"path\":\"relative/file\"}}}}. {} Put code_one_update first when giving a brief progress message. It is optional between milestones; the next instruction says when an update is due. Describe actual work and findings in one or two sentences, without repeating a plan on every tool call. Never claim you executed an action before receiving its result. Root indexes and directories: {}. Reads and edits are limited to 64 KiB. ",
+            "Current mode: {}. {permissions} To request exactly one tool, reply with a single JSON object matching {{\"code_one_update\":\"I’ll inspect the current files, then make the change.\",\"code_one_proposal\":{{\"tool\":\"read_file\",\"root\":0,\"path\":\"relative/file\"}}}}. {} Output only that JSON object for a tool request, with no prose or Markdown fences before or after it. Put code_one_update first when giving a brief progress message. It is optional between milestones; the next instruction says when an update is due. Describe actual work and findings in one or two sentences, without repeating a plan on every tool call. Never claim you executed an action before receiving its result. Root indexes and directories: {}. Reads and edits are limited to 64 KiB. ",
             mode.value(),
             if mode.automatic() {
                 "Allowed host actions execute automatically without asking for approval. Never ask the user to approve them in chat. Manual: No approval retains all Manual read-only restrictions."
@@ -297,6 +299,9 @@ impl Host {
         response: &str,
     ) -> Result<Option<Review>> {
         if !response.trim_start().starts_with('{') {
+            if response::split(response, false).is_some() {
+                return Err("Invalid tool request: output only the tool JSON object; put progress inside code_one_update, without surrounding prose or Markdown fences".into());
+            }
             return Ok(None);
         }
         let candidate = response.trim_start().trim_start_matches('{').trim_start();

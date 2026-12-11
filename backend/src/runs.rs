@@ -179,7 +179,8 @@ pub fn snapshot(db: &Connection, id: &str) -> Result<Run, String> {
         |r| {
             let body: String = r.get(3)?;
             let state: String = r.get(2)?;
-            let progress = (state == "running" && body.trim_start().starts_with('{')).then(|| {
+            let visible = tools::response_text(&body, state == "running");
+            let progress = (state == "running" && visible.is_some()).then(|| {
                 format!(
                     "Preparing action · {:.1} KiB received",
                     body.len() as f64 / 1024.
@@ -199,18 +200,7 @@ pub fn snapshot(db: &Connection, id: &str) -> Result<Run, String> {
                 id: r.get(0)?,
                 task: r.get(1)?,
                 state: r.get(2)?,
-                text: {
-                    let text: String = r.get(3)?;
-                    if text.trim_start().starts_with('{')
-                        && (r.get::<_, String>(2)? == "running"
-                            || text.contains("\"code_one_proposal\"")
-                            || text.contains("\"code_one_update\""))
-                    {
-                        tools::progress_update(&text).unwrap_or_default()
-                    } else {
-                        text
-                    }
-                },
+                text: visible.unwrap_or(body),
                 error: r.get(4)?,
                 revision: r.get(5)?,
             })
