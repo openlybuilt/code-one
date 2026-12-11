@@ -828,6 +828,7 @@ fn document(e: &Editor, mut pane: El, path: &str, b: &Buffer) -> El {
         .by_line()
         .spellcheck(false)
         .spans(b.viewport.paint(path, &b.edit.text))
+        .text_highlights(super::find::highlights(b))
         .on_edit(move |s: &mut Workspace| s.editor.files.get_mut(&k).unwrap().editing())
         .on_input_change(move |s: &mut Workspace, _| {
             s.editor.multi_text.clear();

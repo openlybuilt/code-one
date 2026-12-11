@@ -69,6 +69,18 @@ impl Viewport {
     pub fn lines(&self) -> usize {
         self.starts.len()
     }
+    /// Include neighboring rows and enough context to catch matches at either edge.
+    pub fn find_window(&self, source: &str, context: usize) -> std::ops::Range<usize> {
+        if !self.large {
+            return 0..source.len();
+        }
+        let first = self.band.get().saturating_mul(BAND).saturating_sub(BAND);
+        let last = first.saturating_add(self.visible_rows.get().max(72) + 3 * BAND);
+        let start = self.starts.get(first).copied().unwrap_or(source.len());
+        let end = self.starts.get(last).copied().unwrap_or(source.len());
+        source.floor_char_boundary(start.saturating_sub(context))
+            ..source.ceil_char_boundary(end.saturating_add(context).min(source.len()))
+    }
     pub fn gutter(&self, style: rune::TextStyle) -> El {
         let count = self.lines();
         let width = (count.to_string().len() + 1) as f32 * rune::text::advance("M", style);

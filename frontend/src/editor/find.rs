@@ -1,11 +1,20 @@
 //! Workspace-source find and replace. Matches use UTF-8 byte ranges, as does Rune's selection.
 use super::{Workspace, buffer::Buffer, view::button, viewport::LINE_HEIGHT};
 use rune::{El, Key, TextEdit, Tx, row, text_input, tok};
+use std::{cell::RefCell, ops::Range};
+
+struct Matches {
+    version: u64,
+    query: String,
+    window: Range<usize>,
+    ranges: Vec<Range<usize>>,
+}
 
 #[derive(Default)]
 pub(super) struct Find {
     query: TextEdit,
     replace: TextEdit,
+    matches: RefCell<Option<Matches>>,
 }
 
 pub(super) fn open(b: &mut Buffer, tx: &mut Tx) {
@@ -16,8 +25,54 @@ pub(super) fn open(b: &mut Buffer, tx: &mut Tx) {
     b.find.get_or_insert_with(|| Find {
         query: TextEdit::new(b.edit.selected()),
         replace: TextEdit::new(""),
+        ..Default::default()
     });
     tx.focus_when_shown("editor-find-query", true);
+}
+
+/// Paint matches without changing the source, selection, syntax colors, or line layout.
+pub(super) fn highlights(b: &Buffer) -> Vec<rune::TextHighlight> {
+    let Some(find) = &b.find else { return vec![] };
+    let query = &find.query.text;
+    if query.is_empty() || query.len() > b.edit.text.len() {
+        return vec![];
+    }
+    let window = b.viewport.find_window(&b.edit.text, query.len());
+    let mut cached = find.matches.borrow_mut();
+    if cached
+        .as_ref()
+        .is_none_or(|m| m.version != b.version || m.query != *query || m.window != window)
+    {
+        let ranges = b.edit.text[window.clone()]
+            .match_indices(query)
+            .map(|(at, _)| window.start + at..window.start + at + query.len())
+            .collect();
+        *cached = Some(Matches {
+            version: b.version,
+            query: query.clone(),
+            window,
+            ranges,
+        });
+    }
+    let c = &crate::appearance::kit().c;
+    let selection = b.edit.anchor.min(b.edit.focus)..b.edit.anchor.max(b.edit.focus);
+    cached
+        .as_ref()
+        .unwrap()
+        .ranges
+        .iter()
+        .map(|range| {
+            let active = *range == selection;
+            rune::TextHighlight::new(
+                range.clone(),
+                c.text_accent.alpha(if active { 0.32 } else { 0.18 }),
+            )
+            .ring(c.text_accent, if active { 1. } else { 0. })
+            .pad(0.)
+            .vpad(0.)
+            .radius(2.)
+        })
+        .collect()
 }
 
 fn close(s: &mut Workspace, path: &str, tx: &mut Tx) {
