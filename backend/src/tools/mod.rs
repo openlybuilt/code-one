@@ -111,11 +111,16 @@ pub fn mode_for_task(db: &Connection, task: &str) -> Result<Mode> {
     .transpose()
     .map(Option::unwrap_or_default)
 }
-fn change_mode(db: &mut Connection, task: &str, mode: Mode) -> Result<()> {
+fn change_mode(db: &mut Connection, task: &str, mode: Mode) -> Result<Option<(String, String)>> {
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(e)?;
     task_exists(&tx, task)?;
+    let current = mode_for_task(&tx, task)?;
+    if current == mode {
+        tx.commit().map_err(e)?;
+        return Ok(None);
+    }
     if tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM tool_review WHERE task=?1 AND state='executing')",
@@ -126,14 +131,82 @@ fn change_mode(db: &mut Connection, task: &str, mode: Mode) -> Result<()> {
     {
         return Err("Wait for the approved action to finish before changing modes.".into());
     }
+    let pending: Option<(String, String, String, String, String)> = tx
+        .query_row(
+            "SELECT v.id,v.run,v.proposal,v.mode,v.project FROM tool_review v JOIN agent_run a ON a.id=v.run
+             WHERE v.task=?1 AND v.state='pending' AND a.state='awaiting_approval'",
+            [task],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()
+        .map_err(e)?;
+
+    // A mode that runs without per-action approval may accept the pending action only
+    // when that exact immutable proposal is also allowed by the destination mode.
+    let automatic_review = if mode.automatic() {
+        if let Some((id, run, raw, review_mode, project)) = &pending {
+            let proposal: Proposal = serde_json::from_str(raw).map_err(e)?;
+            let valid_policy: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM tool_run_policy WHERE run=?1 AND task=?2
+                     AND mode=?3 AND coalesce(project,'')=?4 AND valid=1)",
+                    params![run, task, current.value(), project],
+                    |r| r.get(0),
+                )
+                .map_err(e)?;
+            (review_mode == current.value() && valid_policy && proposal.validate(mode).is_ok())
+                .then(|| (id.clone(), run.clone()))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     tx.execute("INSERT INTO task_tool_mode(task,mode)VALUES(?1,?2) ON CONFLICT(task)DO UPDATE SET mode=excluded.mode",params![task,mode.value()]).map_err(e)?;
-    tx.execute("UPDATE tool_review SET state='expired',updated=unixepoch() WHERE task=?1 AND state='pending'",[task]).map_err(e)?;
     tx.execute(
         "UPDATE tool_run_policy SET valid=0 WHERE task=?1 AND valid=1",
         [task],
     )
     .map_err(e)?;
-    tx.commit().map_err(e)
+
+    let accepted = if let Some((id, run)) = automatic_review {
+        tx.execute(
+            "UPDATE tool_run_policy SET mode=?2,valid=1 WHERE run=?1 AND task=?3",
+            params![run, mode.value(), task],
+        )
+        .map_err(e)?;
+        tx.execute(
+            "UPDATE tool_review SET mode=?2,updated=unixepoch() WHERE id=?1 AND state='pending'",
+            params![id, mode.value()],
+        )
+        .map_err(e)?;
+        Some((run, id))
+    } else {
+        tx.execute(
+            "UPDATE tool_review SET state='expired',updated=unixepoch() WHERE task=?1 AND state='pending'",
+            [task],
+        )
+        .map_err(e)?;
+        if pending.is_some() {
+            tx.execute(
+                "UPDATE agent_run SET state='interrupted',error=?2 WHERE task_id=?1
+                 AND state='awaiting_approval'",
+                params![
+                    task,
+                    if mode.automatic() {
+                        "Mode changed, but this action is not permitted in the new mode. The task turn stopped without running it."
+                    } else {
+                        "Mode changed while an action needed approval. The task turn stopped without running it."
+                    }
+                ],
+            )
+            .map_err(e)?;
+        }
+        None
+    };
+    tx.commit().map_err(e)?;
+    Ok(accepted)
 }
 fn expire(db: &Connection) -> Result<()> {
     db.execute("UPDATE tool_review SET state='expired',updated=unixepoch() WHERE state='pending' AND created<=unixepoch()-900",[]).map_err(e)?;
@@ -146,17 +219,26 @@ impl Host {
         }
     }
 
-    pub fn set_mode(&self, db: &mut Connection, task: &str, next: Mode) -> Result<()> {
+    pub fn set_mode(
+        &self,
+        db: &mut Connection,
+        task: &str,
+        next: Mode,
+    ) -> Result<Option<(String, String)>> {
         if next == Mode::BuildUnrestricted {
             return Err("Unrestricted mode requires confirmation in the local desktop app".into());
         }
-        change_mode(db, task, next)?;
+        let accepted = change_mode(db, task, next)?;
         self.armed.lock().map_err(e)?.remove(task);
-        Ok(())
+        Ok(accepted)
     }
     /// Human operation only. The caller must present an independent native-app confirmation,
     /// verify a local-desktop origin, and call only after the user explicitly accepts.
-    pub fn enable_after_native_confirmation(&self, db: &mut Connection, task: &str) -> Result<()> {
+    pub fn enable_after_native_confirmation(
+        &self,
+        db: &mut Connection,
+        task: &str,
+    ) -> Result<Option<(String, String)>> {
         #[cfg(not(any(unix, windows)))]
         {
             let _ = (db, task);
@@ -164,9 +246,9 @@ impl Host {
         }
         #[cfg(any(unix, windows))]
         {
-            change_mode(db, task, Mode::BuildUnrestricted)?;
+            let accepted = change_mode(db, task, Mode::BuildUnrestricted)?;
             self.armed.lock().map_err(e)?.insert(task.to_owned());
-            Ok(())
+            Ok(accepted)
         }
     }
     fn authorized_mode(&self, db: &Connection, task: &str) -> Result<Mode> {
@@ -571,4 +653,126 @@ pub(crate) fn mention_workspace(
     let path = crate::projects::verified(path, identity.clone())?;
     let grant = policy::open_verified(path, identity)?;
     Ok((grant.path, grant.workspace))
+}
+
+#[cfg(test)]
+mod mode_change_tests {
+    use super::*;
+
+    fn pending_review(mode: Mode, proposal: Proposal) -> (Connection, Host) {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE task(id TEXT PRIMARY KEY, archived INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE agent_run(id TEXT PRIMARY KEY, task_id TEXT, state TEXT, error TEXT);
+             INSERT INTO task(id) VALUES('task');
+             INSERT INTO agent_run(id,task_id,state) VALUES('run','task','awaiting_approval');",
+        )
+        .unwrap();
+        crate::projects::init(&db).unwrap();
+        schema(&db).unwrap();
+        db.execute(
+            "INSERT INTO task_tool_mode(task,mode) VALUES('task',?1)",
+            [mode.value()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO tool_run_policy(run,task,mode,project,valid)
+             VALUES('run','task',?1,NULL,1)",
+            [mode.value()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO tool_review(id,task,run,project,root,identity,mode,proposal,state)
+             VALUES('review','task','run','','Online research','online',?1,?2,'pending')",
+            params![mode.value(), serde_json::to_string(&proposal).unwrap()],
+        )
+        .unwrap();
+        (db, Host::default())
+    }
+
+    #[test]
+    fn manual_no_approval_accepts_an_allowed_pending_read() {
+        let proposal = Proposal::WebSearch {
+            query: "brain mapping".into(),
+        };
+        let (mut db, host) = pending_review(Mode::Manual, proposal);
+        assert_eq!(
+            host.set_mode(&mut db, "task", Mode::ManualNoApproval)
+                .unwrap(),
+            Some(("run".into(), "review".into()))
+        );
+        host.begin_automatic(&mut db, "task", "review")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            db.query_row("SELECT state FROM tool_review WHERE id='review'", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "executing"
+        );
+    }
+
+    #[test]
+    fn manual_no_approval_stops_a_pending_write() {
+        let proposal = Proposal::EditFile {
+            root: 0,
+            path: "src/main.rs".into(),
+            expected_revision: "a".repeat(64),
+            content: "fn main() {}".into(),
+        };
+        let (mut db, host) = pending_review(Mode::Build, proposal);
+        assert_eq!(
+            host.set_mode(&mut db, "task", Mode::ManualNoApproval)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            db.query_row("SELECT state FROM tool_review WHERE id='review'", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "expired"
+        );
+        assert_eq!(
+            db.query_row("SELECT state FROM agent_run WHERE id='run'", [], |r| r
+                .get::<_, String>(
+                0
+            ))
+            .unwrap(),
+            "interrupted"
+        );
+        assert_eq!(mode_for_task(&db, "task").unwrap(), Mode::ManualNoApproval);
+    }
+
+    #[test]
+    fn returning_to_an_approval_mode_stops_the_pending_turn() {
+        let proposal = Proposal::WebSearch {
+            query: "brain mapping".into(),
+        };
+        let (mut db, host) = pending_review(Mode::ManualNoApproval, proposal);
+        assert_eq!(host.set_mode(&mut db, "task", Mode::Manual).unwrap(), None);
+        assert_eq!(
+            db.query_row("SELECT state FROM agent_run WHERE id='run'", [], |r| r
+                .get::<_, String>(
+                0
+            ))
+            .unwrap(),
+            "interrupted"
+        );
+    }
+
+    #[test]
+    fn confirmed_unrestricted_mode_accepts_an_allowed_pending_action() {
+        let proposal = Proposal::WebSearch {
+            query: "brain mapping".into(),
+        };
+        let (mut db, host) = pending_review(Mode::Build, proposal);
+        assert_eq!(
+            host.enable_after_native_confirmation(&mut db, "task")
+                .unwrap(),
+            Some(("run".into(), "review".into()))
+        );
+        host.begin_automatic(&mut db, "task", "review")
+            .unwrap()
+            .unwrap();
+    }
 }

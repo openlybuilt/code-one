@@ -91,7 +91,7 @@ impl Store {
                     return snapshot();
                 }
                 let mut db = self.0.lock().map_err(|_| invalid("Storage unavailable"))?;
-                if action == "tools.arm" {
+                let automatic_review = if action == "tools.arm" {
                     self.5.enable_after_native_confirmation(&mut db, task)
                 } else {
                     self.5.set_mode(
@@ -101,6 +101,16 @@ impl Store {
                     )
                 }
                 .map_err(|e| invalid(&e))?;
+                if let Some((run, review)) = automatic_review {
+                    self.2.enqueue_automatic(
+                        self.0.clone(),
+                        self.4.clone(),
+                        self.5.clone(),
+                        task.to_owned(),
+                        run,
+                        review,
+                    );
+                }
                 resolve_expired(&db, task).map_err(|e| invalid(&e))?;
                 crate::activity::sync(&db, &self.4, task).map_err(|e| invalid(&e))?;
             }
