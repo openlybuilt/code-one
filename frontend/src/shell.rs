@@ -1093,44 +1093,22 @@ fn assistant_reply(source: &str, streaming: bool, hit: Option<std::ops::Range<us
         }))
 }
 
-fn live_status(label: &str, animated: bool) -> El {
-    const PULSE: &[(f32, f32)] = &[(0.0, 0.24), (0.5, 1.0), (1.0, 0.24)];
-    let k = kit();
-    let mut indicator = row()
+fn live_status(label: &str) -> El {
+    col()
         .key("reply-status-indicator")
         .w_full()
-        .gap(8.)
-        .center_y()
+        .items_start()
+        .pt(14.)
+        // Leave a clearer gap before the composer so the status doesn't feel
+        // pinned to the bottom edge of the conversation.
+        .pb(22.)
         .child(
             text(label)
                 .key("reply-status-label")
                 .wrap_anywhere()
-                .font(k.ty.body)
-                .color(if animated {
-                    k.c.text_accent
-                } else {
-                    palette().text_secondary
-                }),
-        );
-    if animated {
-        for index in 0..3 {
-            indicator = indicator.child(
-                el().key(format!("reply-status-dot-{index}"))
-                    .size(4., 4.)
-                    .radius(2.)
-                    .fill(k.c.text_accent)
-                    .a11y_hidden()
-                    .cycle(rune::Cycle {
-                        period: 0.9,
-                        phase: index as f32 * 0.18,
-                        stops: PULSE,
-                        still: 0.55,
-                        fps: rune::Cycle::DISPLAY_RATE,
-                    }),
-            );
-        }
-    }
-    col().w_full().items_start().pt(14.).pb(8.).child(indicator)
+                .font(kit().ty.body)
+                .color(palette().text_secondary),
+        )
 }
 
 fn live_reply(s: &Workspace) -> El {
@@ -1147,7 +1125,7 @@ fn live_reply(s: &Workspace) -> El {
             None,
         ));
         if let Some(progress) = &run.progress {
-            reply = reply.child(live_status(progress, s.running()));
+            reply = reply.child(live_status(progress));
         }
         return reply;
     }
@@ -1162,7 +1140,7 @@ fn live_reply(s: &Workspace) -> El {
     } else {
         run.progress.as_deref().unwrap_or("Thinking")
     };
-    live_status(label, s.running())
+    live_status(label)
 }
 
 fn conversation_message(role: &str, source: &str, hit: Option<std::ops::Range<usize>>) -> El {
