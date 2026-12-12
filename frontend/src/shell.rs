@@ -1093,6 +1093,46 @@ fn assistant_reply(source: &str, streaming: bool, hit: Option<std::ops::Range<us
         }))
 }
 
+fn live_status(label: &str, animated: bool) -> El {
+    const PULSE: &[(f32, f32)] = &[(0.0, 0.24), (0.5, 1.0), (1.0, 0.24)];
+    let k = kit();
+    let mut indicator = row()
+        .key("reply-status-indicator")
+        .w_full()
+        .gap(8.)
+        .center_y()
+        .child(
+            text(label)
+                .key("reply-status-label")
+                .wrap_anywhere()
+                .font(k.ty.body)
+                .color(if animated {
+                    k.c.text_accent
+                } else {
+                    palette().text_secondary
+                }),
+        );
+    if animated {
+        for index in 0..3 {
+            indicator = indicator.child(
+                el().key(format!("reply-status-dot-{index}"))
+                    .size(4., 4.)
+                    .radius(2.)
+                    .fill(k.c.text_accent)
+                    .a11y_hidden()
+                    .cycle(rune::Cycle {
+                        period: 0.9,
+                        phase: index as f32 * 0.18,
+                        stops: PULSE,
+                        still: 0.55,
+                        fps: rune::Cycle::DISPLAY_RATE,
+                    }),
+            );
+        }
+    }
+    col().w_full().items_start().pt(14.).pb(8.).child(indicator)
+}
+
 fn live_reply(s: &Workspace) -> El {
     let Some(run) = &s.run else { return el() };
     let body = run.text.trim_start();
@@ -1107,35 +1147,22 @@ fn live_reply(s: &Workspace) -> El {
             None,
         ));
         if let Some(progress) = &run.progress {
-            reply = reply.child(
-                text(progress)
-                    .key("reply-status")
-                    .w_full()
-                    .wrap_anywhere()
-                    .font(kit().ty.caption())
-                    .color(palette().text_secondary),
-            );
+            reply = reply.child(live_status(progress, s.running()));
         }
         return reply;
     }
-    col().w_full().min_w(0.).items_start().child(
-        text(if run.state == "awaiting_approval" {
-            if s.permissions.automatic() {
-                "Running action…"
-            } else {
-                "Waiting for your approval…"
-            }
-        } else if proposal {
-            "Preparing action…"
+    let label = if run.state == "awaiting_approval" {
+        if s.permissions.automatic() {
+            "Running action…"
         } else {
-            run.progress.as_deref().unwrap_or("Thinking")
-        })
-        .key("reply-status")
-        .w_full()
-        .wrap_anywhere()
-        .font(kit().ty.body)
-        .color(palette().text_secondary),
-    )
+            "Waiting for your approval…"
+        }
+    } else if proposal {
+        "Preparing action…"
+    } else {
+        run.progress.as_deref().unwrap_or("Thinking")
+    };
+    live_status(label, s.running())
 }
 
 fn conversation_message(role: &str, source: &str, hit: Option<std::ops::Range<usize>>) -> El {

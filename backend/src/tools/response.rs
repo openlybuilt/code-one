@@ -59,3 +59,46 @@ pub fn text(response: &str, streaming: bool) -> Option<String> {
                 .is_ok_and(|value| value.get("code_one_proposal").is_some())))
     .then(|| super::progress_update(body).unwrap_or_default())
 }
+
+/// Text authored for the user in this provider response, excluding reserved tool controls.
+/// Progress updates are stored separately as transcript messages.
+pub fn assistant_text(response: &str, partial: bool) -> String {
+    if let Some((prefix, _)) = split(response, partial) {
+        return prefix.trim_end().to_owned();
+    }
+    let body = response.trim_start();
+    if body.starts_with('{')
+        && (partial
+            || serde_json::from_str::<serde_json::Value>(body)
+                .is_ok_and(|value| value.get("code_one_proposal").is_some()))
+    {
+        String::new()
+    } else {
+        response.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assistant_text_excludes_control_objects_but_keeps_their_text_prefix() {
+        assert_eq!(
+            assistant_text("I found the issue.\n{\"code_one_proposal\":", true),
+            "I found the issue."
+        );
+        assert_eq!(assistant_text("{\"code_one_proposal\":{}}", false), "");
+        assert_eq!(
+            assistant_text(
+                "{\"code_one_update\":\"Checking the file\",\"code_one_proposal\":{}}",
+                false
+            ),
+            ""
+        );
+        assert_eq!(
+            assistant_text("The answer is 42.", false),
+            "The answer is 42."
+        );
+    }
+}
