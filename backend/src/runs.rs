@@ -43,6 +43,9 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     if !db.column_exists(None, "agent_run", "response_usage")? {
         db.execute_batch("ALTER TABLE agent_run ADD COLUMN response_usage TEXT")?;
     }
+    if !db.column_exists(None, "agent_run", "display_text")? {
+        db.execute_batch("ALTER TABLE agent_run ADD COLUMN display_text TEXT NOT NULL DEFAULT ''")?;
+    }
     crate::runs_usage::init(db)?;
     init_tool_transcript(db)?;
     db.execute_batch(
@@ -60,18 +63,46 @@ fn finish_response(
     receipt: Option<&str>,
 ) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
+    let body: String = tx.query_row("SELECT body FROM agent_run WHERE id=?1", [run], |r| {
+        r.get(0)
+    })?;
+    let previous: String = tx.query_row(
+        "SELECT display_text FROM agent_run WHERE id=?1",
+        [run],
+        |r| r.get(0),
+    )?;
+    let display_text = append_visible(&previous, &tools::assistant_text(&body, false));
     let changed = tx.execute(
         "UPDATE agent_run SET state=?2,error=?3,response_usage=COALESCE(?4,response_usage),
-         body=CASE WHEN ?2='awaiting_approval' THEN '' ELSE body END WHERE id=?1 AND state='running'",
-        params![run, state, error, receipt],
+         display_text=?5,body=CASE WHEN ?2='awaiting_approval' THEN '' ELSE body END WHERE id=?1 AND state='running'",
+        params![run, state, error, receipt, display_text],
     )?;
     if changed == 1 {
         crate::runs_usage::record(&tx, run, receipt)?;
         if state == "completed" {
-            tx.execute("INSERT INTO message(task_id,role,body) SELECT ?2,'assistant',body FROM agent_run WHERE id=?1", params![run,task])?;
+            tx.execute(
+                "INSERT INTO message(task_id,role,body) SELECT ?2,'assistant',display_text FROM agent_run WHERE id=?1 AND display_text<>''",
+                params![run, task],
+            )?;
         }
     }
     tx.commit()
+}
+
+fn append_visible(previous: &str, next: &str) -> String {
+    if next.is_empty() {
+        return previous.to_owned();
+    }
+    if previous.is_empty() {
+        next.to_owned()
+    } else {
+        let separator = if previous.ends_with('\n') || next.starts_with('\n') {
+            ""
+        } else {
+            "\n\n"
+        };
+        format!("{previous}{separator}{next}")
+    }
 }
 
 /// Latest run selection plus its most recent completed provider response, including tool continuations.
@@ -174,18 +205,30 @@ fn init_tool_transcript(db: &Connection) -> rusqlite::Result<()> {
 
 pub fn snapshot(db: &Connection, id: &str) -> Result<Run, String> {
     db.query_row(
-        "SELECT id,task_id,state,body,error,revision FROM agent_run WHERE id=?1",
+        "SELECT id,task_id,state,body,error,revision,display_text FROM agent_run WHERE id=?1",
         [id],
         |r| {
             let body: String = r.get(3)?;
             let state: String = r.get(2)?;
             let visible = tools::response_text(&body, state == "running");
-            let progress = (state == "running" && visible.is_some()).then(|| {
-                format!(
-                    "Preparing action · {:.1} KiB received",
-                    body.len() as f64 / 1024.
-                )
-            });
+            let progress = if state == "running" && visible.is_some() {
+                tools::progress_update(&body).or_else(|| {
+                    Some(format!(
+                        "Preparing action · {:.1} KiB received",
+                        body.len() as f64 / 1024.
+                    ))
+                })
+            } else if state == "running" && body.is_empty() && !r.get::<_, String>(6)?.is_empty() {
+                Some("Thinking".to_owned())
+            } else {
+                None
+            };
+            let display_text: String = r.get(6)?;
+            let text = if state == "running" {
+                append_visible(&display_text, &tools::assistant_text(&body, true))
+            } else {
+                display_text
+            };
             let responses: i64 = db.query_row(
                 "SELECT count(*) FROM response_receipt WHERE run=?1",
                 [id],
@@ -200,7 +243,7 @@ pub fn snapshot(db: &Connection, id: &str) -> Result<Run, String> {
                 id: r.get(0)?,
                 task: r.get(1)?,
                 state: r.get(2)?,
-                text: visible.unwrap_or(body),
+                text,
                 error: r.get(4)?,
                 revision: r.get(5)?,
             })
@@ -632,14 +675,22 @@ impl Jobs {
             } else {
                 "Tool result saved. Send a message to continue."
             };
+            let previous: String = tx
+                .query_row(
+                    "SELECT display_text FROM agent_run WHERE id=?1",
+                    [&run],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let final_text = append_visible(&previous, reason);
             tx.execute(
-                "UPDATE agent_run SET state='completed',body=?2 WHERE id=?1",
-                params![run, reason],
+                "UPDATE agent_run SET state='completed',body=?2,display_text=?2 WHERE id=?1",
+                params![run, final_text],
             )
             .map_err(|e| e.to_string())?;
             tx.execute(
                 "INSERT INTO message(task_id,role,body) VALUES(?1,'assistant',?2)",
-                params![task, reason],
+                params![task, final_text],
             )
             .map_err(|e| e.to_string())?;
         } else {
@@ -691,4 +742,61 @@ struct Turn {
     which: String,
     model: Option<String>,
     host: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_segments_append_without_losing_prior_output() {
+        let first = append_visible("", "I found the issue.");
+        let after_action = append_visible(&first, "The missing import caused it.");
+        assert_eq!(
+            after_action,
+            "I found the issue.\n\nThe missing import caused it."
+        );
+        assert_eq!(append_visible(&after_action, ""), after_action);
+    }
+
+    #[test]
+    fn tool_round_trip_keeps_visible_text_and_saves_one_complete_reply() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE task(id TEXT PRIMARY KEY);
+             CREATE TABLE message(sequence INTEGER PRIMARY KEY,task_id TEXT,role TEXT,body TEXT);
+             CREATE TABLE tool_review(id TEXT PRIMARY KEY,task TEXT,state TEXT,proposal TEXT,output TEXT);
+             INSERT INTO task VALUES('task');",
+        )
+        .unwrap();
+        init(&db).unwrap();
+        db.execute(
+            "INSERT INTO agent_run(id,task_id,state,body) VALUES('run','task','running',?1)",
+            ["I found the issue.\n{\"code_one_proposal\":{\"tool\":\"read_file\"}}"],
+        )
+        .unwrap();
+
+        finish_response(&mut db, "task", "run", "awaiting_approval", "", None).unwrap();
+        assert_eq!(snapshot(&db, "run").unwrap().text, "I found the issue.");
+
+        db.execute(
+            "UPDATE agent_run SET state='running',body='The missing import caused it.' WHERE id='run'",
+            [],
+        )
+        .unwrap();
+        let continuing = snapshot(&db, "run").unwrap();
+        assert_eq!(
+            continuing.text,
+            "I found the issue.\n\nThe missing import caused it."
+        );
+
+        finish_response(&mut db, "task", "run", "completed", "", None).unwrap();
+        assert_eq!(snapshot(&db, "run").unwrap().text, continuing.text);
+        let saved: String = db
+            .query_row("SELECT body FROM message WHERE role='assistant'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(saved, continuing.text);
+    }
 }

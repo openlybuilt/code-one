@@ -5,6 +5,7 @@ mod git_read;
 mod inspect_path;
 mod read_command;
 mod response;
+pub use response::assistant_text;
 pub use response::text as response_text;
 mod research;
 mod updates;

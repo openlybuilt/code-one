@@ -96,3 +96,35 @@ impl Stream {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(segment: u64, text: &str) -> Run {
+        Run {
+            segment,
+            progress: None,
+            revision: segment as i64,
+            id: "same-run".into(),
+            task: "same-task".into(),
+            state: "running".into(),
+            text: text.into(),
+            error: String::new(),
+        }
+    }
+
+    #[test]
+    fn new_tool_continuation_segment_keeps_previously_rendered_text() {
+        let first = run(0, "I found the issue.");
+        let continuation = run(1, "I found the issue.");
+        let mut stream = Stream::default();
+        stream.receive(None, &first, 1.0);
+        stream.receive(Some(&first), &continuation, 1.1);
+        assert_eq!(stream.text(&continuation), "I found the issue.");
+
+        let continued = run(1, "I found the issue.\n\nThe fix is simple.");
+        stream.receive(Some(&continuation), &continued, 1.2);
+        assert!(stream.text(&continued).starts_with("I found the issue."));
+    }
+}

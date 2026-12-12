@@ -67,7 +67,7 @@ pub(crate) fn row_key(s: &Workspace, row: Row) -> String {
             return s
                 .run
                 .as_ref()
-                .map_or_else(String::new, |r| format!("reply-{}-{}", r.id, r.segment));
+                .map_or_else(String::new, |r| format!("reply-{}", r.id));
         }
     };
     let id = task
@@ -102,7 +102,7 @@ pub(crate) fn remember_reply(s: &mut Workspace) {
     }
     s.tool_groups
         .replies
-        .insert(id, format!("reply-{}-{}", run.id, run.segment));
+        .insert(id, format!("reply-{}", run.id));
 }
 
 /// Keep the live row mounted until its saved message arrives, without showing it on older pages.
