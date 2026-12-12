@@ -247,19 +247,54 @@ pub(crate) fn import_folder_hint(db: &Connection, project: &str, path: &str) -> 
 }
 pub(crate) fn verified(path: String, saved: String) -> Result<PathBuf> {
     let p = PathBuf::from(path);
-    if p.canonicalize().map_err(err)? != p || identity(&p)? != saved {
+    let current = p
+        .canonicalize()
+        .map_err(|_| "A project folder changed. Choose it again before using it.")?;
+    if current != p || identity(&p)? != saved {
         return Err("A project folder changed. Choose it again before using it.".into());
     }
     Ok(p)
 }
+/// List the enabled roots in stable order without requiring every grant to still exist.
+/// Callers that use a root must validate that specific root with `scope_at`.
+pub fn roots(db: &Connection, project: &str) -> Result<Vec<PathBuf>> {
+    exists(db, project)?;
+    let mut q = db
+        .prepare("SELECT path FROM project_folder WHERE project=?1 AND enabled=1 AND identity IS NOT NULL ORDER BY position,id")
+        .map_err(err)?;
+    let rows = q
+        .query_map([project], |r| r.get::<_, String>(0))
+        .map_err(err)?;
+    rows.map(|r| r.map(PathBuf::from).map_err(err)).collect()
+}
+/// Verify only the indexed grant the current operation is about to access.
+pub fn scope_at(db: &Connection, project: &str, index: usize) -> Result<PathBuf> {
+    exists(db, project)?;
+    let offset = i64::try_from(index).map_err(err)?;
+    let row: Option<(String, String)> = db
+        .query_row(
+            "SELECT path,identity FROM project_folder WHERE project=?1 AND enabled=1 AND identity IS NOT NULL ORDER BY position,id LIMIT 1 OFFSET ?2",
+            params![project, offset],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(err)?;
+    let (path, identity) = row.ok_or("Folder has no active project grant")?;
+    verified(path, identity)
+}
 pub fn scope(db: &Connection, project: &str) -> Result<Vec<PathBuf>> {
     exists(db, project)?;
-    let mut q=db.prepare("SELECT path,identity FROM project_folder WHERE project=?1 AND enabled=1 AND identity IS NOT NULL ORDER BY position,id").map_err(err)?;
+    let mut q = db
+        .prepare("SELECT path,identity FROM project_folder WHERE project=?1 AND enabled=1 AND identity IS NOT NULL ORDER BY position,id")
+        .map_err(err)?;
     let rows = q
         .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(err)?;
-    rows.map(|r| r.map_err(err).and_then(|(p, i)| verified(p, i)))
-        .collect()
+    rows.map(|r| {
+        r.map_err(err)
+            .and_then(|(path, identity)| verified(path, identity))
+    })
+    .collect()
 }
 /// Agent-requested writes to project-owned settings must only use a currently approved primary.
 pub fn primary_root(db: &Connection, project: &str) -> Result<Option<PathBuf>> {

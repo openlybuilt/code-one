@@ -289,11 +289,7 @@ pub(super) struct Grant {
     pub handle: std::fs::File,
 }
 pub(super) fn grant(db: &Connection, project: &str, index: usize) -> Result<Grant> {
-    let paths = projects::scope(db, project)?;
-    let path = paths
-        .get(index)
-        .ok_or("Folder has no active project grant")?
-        .clone();
+    let path = projects::scope_at(db, project, index)?;
     let identity: String = db
         .query_row(
             "SELECT identity FROM project_folder WHERE project=?1 AND path=?2 AND enabled=1",

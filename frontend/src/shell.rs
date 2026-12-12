@@ -457,6 +457,7 @@ pub fn view(s: &Workspace, _cx: &mut Cx<Workspace>) -> El {
     let root = session_actions::layer(s, root.children(crate::new_drafts::menu(s)));
     let root = crate::pasted_text::dialog(s, root);
     let root = crate::permissions::dialog(s, root);
+    let root = crate::error_dialog::dialog(s, root);
     crate::fork::view(
         s,
         crate::composer::commands::palette(

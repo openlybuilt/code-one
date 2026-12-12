@@ -56,11 +56,13 @@ pub fn repairable_request(error: &str) -> bool {
 pub fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS task_tool_mode(task TEXT PRIMARY KEY REFERENCES task(id) ON DELETE CASCADE,mode TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS tool_run_policy(run TEXT PRIMARY KEY,task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,mode TEXT NOT NULL,project TEXT,valid INTEGER NOT NULL DEFAULT 1);
- CREATE TRIGGER IF NOT EXISTS changed_checkout_grants AFTER UPDATE OF position,enabled,identity,path ON project_folder
+ DROP TRIGGER IF EXISTS changed_checkout_grants;
+ DROP TRIGGER IF EXISTS removed_checkout_grants;
+ CREATE TRIGGER changed_checkout_grants AFTER UPDATE OF position,enabled,identity,path ON project_folder
  WHEN OLD.position IS NOT NEW.position OR OLD.enabled IS NOT NEW.enabled OR OLD.identity IS NOT NEW.identity OR OLD.path IS NOT NEW.path BEGIN
- UPDATE tool_run_policy SET valid=0 WHERE project=OLD.project AND valid=1 AND task IN(SELECT task FROM task_checkout); END;
- CREATE TRIGGER IF NOT EXISTS removed_checkout_grants AFTER DELETE ON project_folder BEGIN
- UPDATE tool_run_policy SET valid=0 WHERE project=OLD.project AND valid=1 AND task IN(SELECT task FROM task_checkout); END;
+ UPDATE tool_run_policy SET valid=0 WHERE project=OLD.project AND valid=1 AND task IN(SELECT task FROM task_checkout WHERE folder=OLD.id); END;
+ CREATE TRIGGER removed_checkout_grants AFTER DELETE ON project_folder BEGIN
+ UPDATE tool_run_policy SET valid=0 WHERE project=OLD.project AND valid=1 AND task IN(SELECT task FROM task_checkout WHERE folder=OLD.id); END;
  CREATE TABLE IF NOT EXISTS tool_review(id TEXT PRIMARY KEY,task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,run TEXT NOT NULL,project TEXT NOT NULL,root TEXT NOT NULL,identity TEXT NOT NULL,mode TEXT NOT NULL,proposal TEXT NOT NULL,state TEXT NOT NULL,output TEXT,created INTEGER NOT NULL DEFAULT(unixepoch()),updated INTEGER NOT NULL DEFAULT(unixepoch()));
  CREATE UNIQUE INDEX IF NOT EXISTS tool_one_pending ON tool_review(task) WHERE state IN ('pending','executing');
  CREATE TABLE IF NOT EXISTS tool_commentary(run TEXT PRIMARY KEY REFERENCES agent_run(id) ON DELETE CASCADE,at INTEGER NOT NULL,body TEXT NOT NULL);

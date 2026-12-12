@@ -797,6 +797,113 @@ fn project_creation_consumes_picked_sources_only_on_commit() {
 }
 
 #[test]
+fn stale_unrelated_project_root_does_not_block_active_root() {
+    use code_one_backend::projects;
+    use serde_json::json;
+
+    let home = tempfile::tempdir().unwrap();
+    let first = tempfile::tempdir().unwrap();
+    let unrelated = tempfile::tempdir().unwrap();
+    let store = Store::open(home.path()).unwrap();
+    let project = match store
+        .run_from(
+            Command::Projects {
+                request: json!({"action":"projects.create","name":"Scoped test"}),
+            },
+            false,
+        )
+        .unwrap()
+    {
+        Reply::Projects(value) => value["created"].as_str().unwrap().to_owned(),
+        _ => panic!("expected project"),
+    };
+    {
+        let db = store.0.lock().unwrap();
+        projects::grant_selected(&db, &project, first.path()).unwrap();
+        projects::grant_selected(&db, &project, unrelated.path()).unwrap();
+        drop(unrelated);
+        assert_eq!(
+            projects::scope_at(&db, &project, 0).unwrap(),
+            first.path().canonicalize().unwrap()
+        );
+        assert_eq!(projects::roots(&db, &project).unwrap().len(), 2);
+        assert!(
+            projects::scope_at(&db, &project, 1)
+                .unwrap_err()
+                .contains("A project folder changed")
+        );
+    }
+}
+
+#[test]
+fn changing_an_unchecked_project_root_does_not_expire_active_run_policy() {
+    use code_one_backend::projects;
+    use serde_json::json;
+
+    let home = tempfile::tempdir().unwrap();
+    let checked_out = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let store = Store::open(home.path()).unwrap();
+    let project = match store
+        .run_from(
+            Command::Projects {
+                request: json!({"action":"projects.create","name":"Trigger test"}),
+            },
+            false,
+        )
+        .unwrap()
+    {
+        Reply::Projects(value) => value["created"].as_str().unwrap().to_owned(),
+        _ => panic!("expected project"),
+    };
+    let task = create(&store);
+    let db = store.0.lock().unwrap();
+    projects::grant_selected(&db, &project, checked_out.path()).unwrap();
+    projects::grant_selected(&db, &project, other.path()).unwrap();
+    let mut query = db
+        .prepare("SELECT id FROM project_folder WHERE project=?1 ORDER BY position,id")
+        .unwrap();
+    let folder_ids = query
+        .query_map([&project], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    let (active_folder, unrelated_folder) = (&folder_ids[0], &folder_ids[1]);
+    projects::set_checkout(&db, &task, Some(&active_folder)).unwrap();
+    db.execute(
+        "INSERT INTO tool_run_policy(run,task,mode,project,valid) VALUES('scope-test',?1,'build',?2,1)",
+        params![task, project],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE project_folder SET position=position+10 WHERE id=?1",
+        [unrelated_folder],
+    )
+    .unwrap();
+    let still_valid: bool = db
+        .query_row(
+            "SELECT valid FROM tool_run_policy WHERE run='scope-test'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(still_valid);
+    db.execute(
+        "UPDATE project_folder SET position=position+10 WHERE id=?1",
+        [active_folder],
+    )
+    .unwrap();
+    let invalidated: bool = db
+        .query_row(
+            "SELECT valid=0 FROM tool_run_policy WHERE run='scope-test'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(invalidated);
+}
+
+#[test]
 fn promoting_paste_draft_stores_complete_plain_text_once() {
     let home = tempfile::tempdir().unwrap();
     let store = Store::open(home.path()).unwrap();
