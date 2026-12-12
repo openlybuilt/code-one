@@ -3,6 +3,7 @@ mod appearance;
 mod appearance_preferences;
 mod composer;
 mod editor;
+mod error_dialog;
 mod fork;
 mod location;
 mod management;
@@ -54,6 +55,7 @@ enum Event {
 #[derive(Default)]
 pub struct Workspace {
     status: notice::Notice,
+    blocking_error: Option<String>,
     sender: Option<Sender<Event>>,
     inbox: Option<Receiver<Event>>,
     wake: Option<Waker>,
@@ -775,7 +777,15 @@ impl Workspace {
                         if matches!(cmd.as_ref(), Command::Management { .. }) {
                             self.management.receive(serde_json::json!({"error":e}));
                         }
-                        self.status = e.into();
+                        if e.starts_with("A project folder changed.")
+                            || e.starts_with("Folder grant changed.")
+                            || e.starts_with("The folder grant changed")
+                        {
+                            self.blocking_error = Some(e);
+                            self.status.clear();
+                        } else {
+                            self.status = e.into();
+                        }
                         self.navigation = None;
                         self.pending_archive = None;
                     }

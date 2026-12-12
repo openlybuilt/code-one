@@ -83,7 +83,7 @@ pub(super) fn roots(db: &Connection, scope: &str) -> Result<Vec<PathBuf>> {
     if scope.starts_with("editor:") {
         return Ok(AgentScope::for_binding(scope).map_err(e)?.roots);
     }
-    projects::scope(db, scope)
+    projects::roots(db, scope)
 }
 pub(super) fn primary(db: &Connection, scope: &str) -> Result<Option<PathBuf>> {
     if scope.starts_with("editor:") {
