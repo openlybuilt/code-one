@@ -2,6 +2,19 @@
 use super::*;
 
 impl Jobs {
+    pub fn enqueue_automatic(
+        &self,
+        store: Db,
+        logs: Arc<std::path::PathBuf>,
+        tools: Arc<tools::Host>,
+        task: String,
+        run: String,
+        review: String,
+    ) {
+        let jobs = self.clone();
+        std::thread::spawn(move || jobs.automatic(&store, &logs, &tools, &task, &run, &review));
+    }
+
     pub(super) fn automatic(
         &self,
         store: &Db,
