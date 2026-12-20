@@ -13,30 +13,33 @@ const PENCIL: rune::Icon = rune::Icon {
 impl Projects {
     pub(crate) fn sidebar(&self, s: &Workspace) -> El {
         let folders = entries(&self.snapshot, "projects");
-        let mut list = col()
-            .key("project-tree")
+        let list = col().key("project-tree").w_full().child(
+            row()
+                .key("projects-header")
+                .w_full()
+                .center_y()
+                .child(shell::section("Projects").grow(1.))
+                .child(
+                    shell::tool_button("New project", "new-session-folder")
+                        .size(36., 36.)
+                        .hover_group()
+                        .child(
+                            rune::icon(&glyph::PLUS, 20.)
+                                .color(kit().c.icon_muted)
+                                .group_color(kit().c.icon_base),
+                        )
+                        .disabled(self.busy)
+                        .on_press_tx(Projects::begin_create),
+                ),
+        );
+        let mut project_list = col()
+            .key("project-tree-scroll")
             .w_full()
+            .max_h(276.)
+            .shrink()
+            .min_h(0.)
             .gap(2.)
-            .growth(rune::GrowthSpec::default())
-            .child(
-                row()
-                    .key("projects-header")
-                    .w_full()
-                    .center_y()
-                    .child(shell::section("Projects").grow(1.))
-                    .child(
-                        shell::tool_button("New project", "new-session-folder")
-                            .size(36., 36.)
-                            .hover_group()
-                            .child(
-                                rune::icon(&glyph::PLUS, 20.)
-                                    .color(kit().c.icon_muted)
-                                    .group_color(kit().c.icon_base),
-                            )
-                            .disabled(self.busy)
-                            .on_press_tx(Projects::begin_create),
-                    ),
-            );
+            .scroll(ScrollSpec::default());
         for project in folders {
             let Some(id) = project["id"].as_str() else {
                 continue;
@@ -100,9 +103,9 @@ impl Projects {
                     Some(id),
                 ));
             }
-            list = list.child(branch);
+            project_list = project_list.child(branch);
         }
-        list
+        list.child(project_list).max_h(320.).shrink().min_h(0.)
     }
     pub(crate) fn begin_move(s: &mut Workspace, id: &str) {
         s.projects.moving = Some(id.to_owned());

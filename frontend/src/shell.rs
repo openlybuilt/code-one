@@ -700,14 +700,30 @@ fn inbox(s: &Workspace, inbox_width: f32) -> El {
                 .on_press(|s: &mut Workspace| s.open_settings(crate::settings::Page::Automations)),
         );
     }
-    let items = col()
+    let drafts = col()
+        .key("drafts-scroll")
+        .w_full()
+        .max_h(180.)
+        .shrink()
+        .min_h(0.)
+        .scroll(ScrollSpec::default());
+    let drafts = crate::new_drafts::cards(s, drafts);
+    let recent_items = col()
+        .key("recents-scroll")
         .w_full()
         .gap(2.)
         .scroll(ScrollSpec::default())
         .shrink()
         .min_h(0.)
         .grow(1.);
-    let items = crate::new_drafts::cards(s, items.child(s.projects.sidebar(s)));
+    let recents = col()
+        .key("recents-section")
+        .w_full()
+        .shrink()
+        .min_h(0.)
+        .grow(1.)
+        .child(recents_header(s.recents_collapsed))
+        .child(session_list(s, recent_items, None));
     col()
         .w(inbox_width)
         .h_full()
@@ -725,7 +741,9 @@ fn inbox(s: &Workspace, inbox_width: f32) -> El {
         }))
         .child(
             inbox
-                .child(session_list(s, items, None))
+                .child(s.projects.sidebar(s))
+                .child(drafts)
+                .child(recents)
                 .child(settings_controls(s, false)),
         )
         .child(el().w(1.).fill(kit().c.border_muted))
@@ -783,12 +801,8 @@ pub(super) fn session_list(s: &Workspace, mut items: El, project: Option<&str>) 
         } else {
             "Recents"
         };
-        if group != Some(heading) && (!nested || heading != "Recents") {
-            items = items.child(if heading == "Recents" {
-                recents_header(s.recents_collapsed)
-            } else {
-                section(heading)
-            });
+        if group != Some(heading) && heading != "Recents" {
+            items = items.child(section(heading));
             group = Some(heading);
         }
         if !nested && heading == "Recents" {
@@ -894,9 +908,6 @@ pub(super) fn session_list(s: &Workspace, mut items: El, project: Option<&str>) 
                 .child(card)
                 .child(archive_button),
         );
-    }
-    if !nested && group != Some("Recents") {
-        items = items.child(recents_header(s.recents_collapsed));
     }
     for (show, caption, target) in [
         (
