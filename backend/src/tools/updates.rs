@@ -38,7 +38,7 @@ pub(super) fn instructions(db: &Connection, run: &str) -> Result<String> {
 
 pub(super) fn record(db: &Connection, task: &str, run: &str, text: &str) -> Result<()> {
     db.execute(
-        "INSERT INTO message(task_id,role,body) VALUES(?1,'assistant',?2)",
+        "INSERT INTO message(task_id,role,body) VALUES(?1,'progress',?2)",
         params![task, text],
     )
     .map_err(e)?;
@@ -109,4 +109,32 @@ pub fn preview(response: &str) -> Option<String> {
     serde_json::from_str::<String>(&format!("{}\"", &value[..end]))
         .ok()
         .filter(|text| validate(text).is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    #[test]
+    fn records_progress_as_a_separate_status_message() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE message(task_id TEXT, role TEXT, body TEXT);
+             CREATE TABLE tool_prompt(run TEXT, prompt TEXT);
+             CREATE TABLE tool_commentary(run TEXT PRIMARY KEY, at INTEGER, body TEXT);
+             INSERT INTO tool_prompt(run,prompt) VALUES('run','prompt');",
+        )
+        .unwrap();
+
+        record(&db, "task", "run", "I’m checking the current file.").unwrap();
+
+        let (role, body): (String, String) = db
+            .query_row("SELECT role,body FROM message", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(role, "progress");
+        assert_eq!(body, "I’m checking the current file.");
+    }
 }

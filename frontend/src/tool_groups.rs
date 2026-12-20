@@ -28,16 +28,17 @@ pub(crate) enum Row {
     Live,
 }
 pub(crate) fn rows(messages: &[Message]) -> Vec<Row> {
+    let is_activity = |message: &Message| matches!(message.role.as_str(), "tool" | "progress");
     let mut rows = vec![];
     let mut at = 0;
     while at < messages.len() {
-        if messages[at].role != "tool" {
+        if !is_activity(&messages[at]) {
             rows.push(Row::Message(at));
             at += 1;
             continue;
         }
         let start = at;
-        while at < messages.len() && messages[at].role == "tool" {
+        while at < messages.len() && is_activity(&messages[at]) {
             at += 1;
         }
         rows.push(Row::Tools { start, end: at });
@@ -131,6 +132,9 @@ fn summary(messages: &[Message]) -> (String, usize, usize) {
     let mut counts = [0usize; 11];
     let (mut failed, mut refused) = (0, 0);
     for message in messages {
+        if message.role != "tool" {
+            continue;
+        }
         let (name, status) = receipt(message);
         counts[match name {
             "read_file" | "inspect_path" => 0,
@@ -211,26 +215,47 @@ pub(crate) fn view(s: &Workspace, start: usize, end: usize) -> El {
     let group = key(&task.task.id, &messages[0], start);
     let found = (start..end).any(|i| s.transcript_find.range_for_row(i).is_some());
     let open = found || s.tool_groups.groups.contains(&group);
+    let progress = messages
+        .iter()
+        .rev()
+        .find(|message| message.role == "progress")
+        .map(|message| message.text.as_str());
+    let action_count = messages
+        .iter()
+        .filter(|message| message.role == "tool")
+        .count();
     let (mut label, failed, refused) = summary(messages);
     if end == task.messages.len() && s.running() {
-        label = format!(
-            "{} · {label}",
-            if !s.permissions.automatic()
-                && s.run
-                    .as_ref()
-                    .is_some_and(|r| r.state == "awaiting_approval")
-            {
-                "Waiting for approval"
-            } else {
-                "Working"
-            }
-        );
+        let state = if !s.permissions.automatic()
+            && s.run
+                .as_ref()
+                .is_some_and(|r| r.state == "awaiting_approval")
+        {
+            "Waiting for approval"
+        } else {
+            "Working"
+        };
+        label = if label.is_empty() {
+            progress.unwrap_or(state).to_owned()
+        } else {
+            format!("{state} · {label}")
+        };
+    } else if label.is_empty() {
+        label = progress.unwrap_or("Progress update").to_owned();
     }
-    let mut accessible = format!(
-        "{} action{}: {label}",
-        messages.len(),
-        if messages.len() == 1 { "" } else { "s" }
-    );
+    let mut accessible = if action_count == 0 {
+        format!("Progress update: {label}")
+    } else {
+        format!(
+            "{action_count} action{}: {label}",
+            if action_count == 1 { "" } else { "s" }
+        )
+    };
+    if action_count > 0
+        && let Some(progress) = progress
+    {
+        accessible.push_str(&format!(" · latest progress: {progress}"));
+    }
     if failed > 0 {
         accessible.push_str(&format!(" · {failed} failed"));
     }
@@ -264,11 +289,26 @@ pub(crate) fn view(s: &Workspace, start: usize, end: usize) -> El {
                 .color(k.c.warning.fg),
         );
     }
+    if action_count > 0
+        && let Some(progress) = progress
+    {
+        header = header.child(
+            text(progress)
+                .wrap()
+                .min_w(0.)
+                .shrink()
+                .font(tok::type_::LABEL)
+                .color(k.c.text_muted),
+        );
+    }
     let mut body = col().w_full().min_w(0.).gap(3.).child(header);
     if !open {
         return body;
     }
     for (offset, message) in messages.iter().enumerate() {
+        if message.role != "tool" {
+            continue;
+        }
         let index = start + offset;
         let action = key(&task.task.id, message, index);
         let hit = s.transcript_find.range_for_row(index);
@@ -355,4 +395,87 @@ pub(crate) fn view(s: &Workspace, start: usize, end: usize) -> El {
         body = body.child(call);
     }
     body
+}
+
+pub(crate) fn live_status(label: &str) -> El {
+    let k = kit();
+    row()
+        .key("live-action-status")
+        .role("status")
+        .label(label)
+        .w_full()
+        .min_w(0.)
+        .gap(7.)
+        .center_y()
+        .py(6.)
+        .px(4.)
+        .child(icon(&glyph::TERMINAL, 14.).color(k.c.icon_muted))
+        .child(
+            text(label)
+                .wrap()
+                .min_w(0.)
+                .shrink()
+                .font(tok::type_::LABEL)
+                .color(k.c.text_muted),
+        )
+}
+
+pub(crate) fn has_persisted_progress(s: &Workspace, label: &str) -> bool {
+    s.current
+        .as_ref()
+        .and_then(|task| task.messages.last())
+        .is_some_and(|message| message.role == "progress" && message.text == label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(role: &str, text: &str) -> Message {
+        Message {
+            sequence: None,
+            attachments: None,
+            role: role.into(),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn progress_stays_with_adjacent_tool_actions() {
+        let messages = [
+            message("user", "Build this"),
+            message("progress", "I’ll inspect the project files."),
+            message("tool", "read_file · succeeded"),
+            message("progress", "The entry point is missing a setup step."),
+            message("tool", "edit_file · succeeded"),
+            message("assistant", "The app is fixed."),
+        ];
+        assert!(matches!(
+            rows(&messages).as_slice(),
+            [
+                Row::Message(0),
+                Row::Tools { start: 1, end: 5 },
+                Row::Message(5)
+            ]
+        ));
+        assert_eq!(summary(&messages[1..5]).0, "1 file read · 1 file edit");
+    }
+
+    #[test]
+    fn progress_without_a_tool_is_still_a_toolbar_row() {
+        let messages = [
+            message("user", "Please investigate"),
+            message("progress", "I’m checking the response state."),
+            message("assistant", "I found the cause."),
+        ];
+        assert!(matches!(
+            rows(&messages).as_slice(),
+            [
+                Row::Message(0),
+                Row::Tools { start: 1, end: 2 },
+                Row::Message(2)
+            ]
+        ));
+        assert_eq!(summary(&messages[1..2]).0, "");
+    }
 }

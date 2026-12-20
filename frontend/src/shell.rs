@@ -1035,6 +1035,9 @@ pub(crate) fn reply_markdown(
 ) -> El {
     let k = kit();
     let style = rune_kit::MarkdownStyle::from_kit(k)
+        .text(k.c.text_base)
+        .muted(k.c.text_base)
+        .heading_color(k.c.text_base)
         .inline_code_font(1., 530.)
         .inline_code_pad(4.)
         .list(32., 8.)
@@ -1093,24 +1096,6 @@ fn assistant_reply(source: &str, streaming: bool, hit: Option<std::ops::Range<us
         }))
 }
 
-fn live_status(label: &str) -> El {
-    col()
-        .key("reply-status-indicator")
-        .w_full()
-        .items_start()
-        .pt(14.)
-        // Leave a clearer gap before the composer so the status doesn't feel
-        // pinned to the bottom edge of the conversation.
-        .pb(22.)
-        .child(
-            text(label)
-                .key("reply-status-label")
-                .wrap_anywhere()
-                .font(kit().ty.body)
-                .color(palette().text_secondary),
-        )
-}
-
 fn live_reply(s: &Workspace) -> El {
     let Some(run) = &s.run else { return el() };
     let body = run.text.trim_start();
@@ -1124,8 +1109,12 @@ fn live_reply(s: &Workspace) -> El {
             s.running(),
             None,
         ));
-        if let Some(progress) = &run.progress {
-            reply = reply.child(live_status(progress));
+        if let Some(progress) = run
+            .progress
+            .as_deref()
+            .filter(|progress| !crate::tool_groups::has_persisted_progress(s, progress))
+        {
+            reply = reply.child(crate::tool_groups::live_status(progress));
         }
         return reply;
     }
@@ -1140,7 +1129,15 @@ fn live_reply(s: &Workspace) -> El {
     } else {
         run.progress.as_deref().unwrap_or("Thinking")
     };
-    live_status(label)
+    if run
+        .progress
+        .as_deref()
+        .is_some_and(|progress| crate::tool_groups::has_persisted_progress(s, progress))
+    {
+        el()
+    } else {
+        crate::tool_groups::live_status(label)
+    }
 }
 
 fn conversation_message(role: &str, source: &str, hit: Option<std::ops::Range<usize>>) -> El {
