@@ -712,7 +712,7 @@ fn inbox(s: &Workspace, inbox_width: f32) -> El {
         .w(inbox_width)
         .h_full()
         .pt(16.)
-        .gap(3.)
+        .gap(12.)
         .fill(c.bg_deep)
         .children((!cfg!(target_arch = "wasm32")).then(|| {
             row()

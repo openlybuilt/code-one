@@ -1,6 +1,6 @@
 use super::{Providers, button, heading, label, now};
 use crate::Workspace;
-use rune::{Cx, El, ScrollSpec, TextEdit, col, row, text_input, tok};
+use rune::{Cx, El, ScrollSpec, TextEdit, col, el, row, text_input, tok};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -162,7 +162,7 @@ impl Providers {
                 continue;
             };
             let models = c.models(row);
-            menu = menu.child(heading(name(id)));
+            menu = menu.child(heading(name(id))).child(el().h(8.));
             if models.is_empty() {
                 menu = menu.child(
                     crate::composer::option("Unavailable", &format!("disabled-{id}"))
