@@ -11,6 +11,17 @@ pub(super) fn shortcut(s: &mut Workspace, path: &str, ev: &KeyEvent, tx: &mut Tx
         Key::Text(t) if t.len() == 1 => t.as_bytes()[0].to_ascii_lowercase() as char,
         _ => return false,
     };
+    if s.editor
+        .files
+        .get(path)
+        .is_some_and(|buffer| buffer.gguf.is_some())
+    {
+        if matches!(letter, 'f' | 's') {
+            s.editor.status = "GGUF model files are binary and read-only in the editor.".into();
+            return true;
+        }
+        return false;
+    }
     match letter {
         'f' if !ev.mods.shift => {
             let Some(buffer) = s.editor.files.get_mut(path).filter(|b| b.image.is_none()) else {

@@ -12,6 +12,7 @@ pub(crate) use file_actions::close_shortcut;
 mod file_batch;
 mod find;
 pub(crate) mod folders;
+mod gguf;
 mod history;
 mod image;
 mod indent;
@@ -307,6 +308,18 @@ impl Editor {
                 }
             }
             "read" => {
+                if value["gguf"].is_object() {
+                    let mut b = Buffer::open(path, "", "");
+                    b.preview = true;
+                    b.gguf = Some(value["gguf"].clone());
+                    self.files.insert(path.into(), b);
+                    self.recall_file(path);
+                    if self.last_read == ticket {
+                        self.active = Some(path.into());
+                        self.status.clear();
+                    }
+                    return;
+                }
                 if value["image"].is_string() {
                     match image::Preview::open(self, value) {
                         Ok(image) => {
