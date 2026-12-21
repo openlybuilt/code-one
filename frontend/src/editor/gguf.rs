@@ -148,7 +148,9 @@ pub(super) fn view(path: &str, data: &Value) -> El {
                     text(tensor["name"].as_str().unwrap_or("").to_owned())
                         .font(LABEL)
                         .color(tone("text-text-base"))
+                        .w_full()
                         .grow(1.)
+                        .shrink()
                         .min_w(0.)
                         .truncate(),
                 )
