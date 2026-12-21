@@ -240,6 +240,10 @@ impl EditorApi {
                 )
             }
             "read" => {
+                if path.to_ascii_lowercase().ends_with(".gguf") {
+                    let mut file = workspace.open_readonly(root, path)?;
+                    return Ok(json!({"gguf":crate::gguf::inspect(&mut file)?}));
+                }
                 if let Some(image) = workspace.image_preview(root, path)? {
                     Ok(image)
                 } else {

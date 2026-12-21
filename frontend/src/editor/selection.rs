@@ -25,6 +25,7 @@ impl Editor {
             .or(active)?;
         let b = self.files.get(path)?;
         (b.image.is_none()
+            && b.gguf.is_none()
             && (Some(path) == side || !b.preview && b.review.is_none())
             && selected(b))
         .then_some(b)

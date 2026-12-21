@@ -2,6 +2,15 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+fn retry_empty_response(attempts: &mut u8) -> bool {
+    if *attempts == 0 {
+        *attempts = 1;
+        true
+    } else {
+        false
+    }
+}
+
 impl ChatThread {
     pub(super) fn reply(
         &mut self,
@@ -28,7 +37,7 @@ impl ChatThread {
                 .iter()
                 .map(|p| json!({"type":"image","url":p.url()})),
         );
-        let request = self
+        let mut request = self
             .rpc
             .start("turn/start", json!({"threadId":self.id,"input":content}))?;
         let deadline = Instant::now() + Duration::from_secs(300);
@@ -41,6 +50,7 @@ impl ChatThread {
         let mut delivered = false;
         let mut flushed = Instant::now();
         let mut items = std::collections::HashMap::<String, String>::new();
+        let mut empty_retries = 0;
         loop {
             let flush_at = if pending.is_empty() {
                 deadline
@@ -150,7 +160,31 @@ impl ChatThread {
                         delivered = true;
                     }
                     if !delivered || items.values().all(|text| text.trim().is_empty()) {
-                        return Err("Codex returned no text for this request. Retry reply or choose another model.".into());
+                        if !cancel.load(Ordering::Acquire)
+                            && retry_empty_response(&mut empty_retries)
+                        {
+                            // Codex sometimes completes a tool continuation without an
+                            // assistant message. Give it one fresh turn in the same thread,
+                            // where the action result and conversation are already present.
+                            turn = None;
+                            receipt = ResponseUsage {
+                                model: self.model.clone(),
+                                ..Default::default()
+                            };
+                            pending.clear();
+                            items.clear();
+                            delivered = false;
+                            flushed = Instant::now();
+                            request = self.rpc.start(
+                                "turn/start",
+                                json!({"threadId":self.id,"input":[{
+                                    "type":"text",
+                                    "text":"Your previous turn ended without an assistant reply. Continue the user's request using the conversation and any action result already provided. Do not repeat an action that has already succeeded. Give the user a clear answer, or request another necessary Code: One action."
+                                }]}),
+                            )?;
+                            continue;
+                        }
+                        return Err("Codex returned no text for this request after one automatic retry. Retry reply or choose another model.".into());
                     }
                     receipt.context = receipt.context.or_else(|| {
                         super::super::catalog_context("codex", None, self.model.as_deref()?)
@@ -160,5 +194,18 @@ impl ChatThread {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retry_empty_response;
+
+    #[test]
+    fn empty_provider_replies_retry_once_only() {
+        let mut attempts = 0;
+        assert!(retry_empty_response(&mut attempts));
+        assert!(!retry_empty_response(&mut attempts));
+        assert_eq!(attempts, 1);
     }
 }

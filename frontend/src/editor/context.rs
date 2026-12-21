@@ -17,7 +17,10 @@ impl Editor {
             .cloned()
             .collect();
         let snapshot = self.active.as_ref().and_then(|path| {
-            let b = self.files.get(path).filter(|b| b.image.is_none())?;
+            let b = self
+                .files
+                .get(path)
+                .filter(|b| b.image.is_none() && b.gguf.is_none())?;
             let source = &b.edit.text;
             let focus = b.edit.focus.min(source.len());
             let mut start =

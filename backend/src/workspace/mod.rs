@@ -132,6 +132,12 @@ impl Workspace {
         read_text_bounded(&file, max_bytes.min(MAX_TEXT_BYTES))
     }
 
+    /// Open one granted regular file without following links, for bounded binary inspectors.
+    pub fn open_readonly(&self, root: usize, path: &str) -> io::Result<File> {
+        let (dir, name) = self.root(root)?.parent(path)?;
+        regular(&dir, name, OFlags::RDONLY)
+    }
+
     pub fn save(
         &self,
         root: usize,

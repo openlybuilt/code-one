@@ -204,6 +204,11 @@ impl Workspace {
         let (dir, name) = self.parent(root, relative)?;
         read_text_bounded(&file(&dir, name)?, max.min(MAX_TEXT_BYTES))
     }
+    /// Open one granted regular file without following links, for bounded binary inspectors.
+    pub fn open_readonly(&self, root: usize, relative: &str) -> io::Result<File> {
+        let (dir, name) = self.parent(root, relative)?;
+        file(&dir, name)
+    }
     pub fn shell_directory(&self, root: usize, relative: &str) -> io::Result<(File, PathBuf)> {
         let dir = self.dir(root, relative)?;
         let current = path(&dir)?;
