@@ -162,6 +162,7 @@ pub fn stream(
             text: prompt,
             pictures: &[],
             policy: None,
+            reasoning_effort: None,
         },
         model,
         cancel,

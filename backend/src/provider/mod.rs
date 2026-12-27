@@ -18,6 +18,8 @@ pub struct ModelInfo {
     #[serde(rename = "default")]
     pub is_default: bool,
     pub context: Option<ContextLimit>,
+    #[serde(rename = "reasoningEfforts", skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -89,6 +91,12 @@ fn catalog(rpc: &mut Rpc, account: &Value, cancel: &AtomicBool) -> Result<Provid
                     .filter(|n| *n > 0)
                     .map(ContextLimit::Window),
                 is_default: row["isDefault"].as_bool().unwrap_or(false),
+                reasoning_efforts: row["supportedReasoningEfforts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|effort| effort["effort"].as_str().map(str::to_owned))
+                    .collect(),
             });
         }
         let next = &page["nextCursor"];
@@ -177,6 +185,7 @@ pub struct Input<'a> {
     pub text: &'a str,
     pub pictures: &'a [code_one_protocol::images::Picture],
     pub policy: Option<&'a str>,
+    pub reasoning_effort: Option<&'a str>,
 }
 
 /// Route a saved model and bind self-hosted requests to the origin the user selected.
@@ -210,6 +219,7 @@ pub fn stream_bound(
             text: prompt,
             pictures: &[],
             policy: None,
+            reasoning_effort: None,
         },
         cancel,
         bind,

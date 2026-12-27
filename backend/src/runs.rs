@@ -46,6 +46,9 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     if !db.column_exists(None, "agent_run", "display_text")? {
         db.execute_batch("ALTER TABLE agent_run ADD COLUMN display_text TEXT NOT NULL DEFAULT ''")?;
     }
+    if !db.column_exists(None, "agent_run", "reasoning_effort")? {
+        db.execute_batch("ALTER TABLE agent_run ADD COLUMN reasoning_effort TEXT")?;
+    }
     crate::runs_usage::init(db)?;
     init_tool_transcript(db)?;
     db.execute_batch(
@@ -269,6 +272,7 @@ impl Jobs {
             message,
             model,
             provider: which,
+            reasoning_effort,
             host,
             observed,
             editor,
@@ -281,6 +285,12 @@ impl Jobs {
             return Err("Unknown provider".into());
         }
         if uuid::Uuid::parse_str(id).is_err()
+            || reasoning_effort.as_deref().is_some_and(|effort| {
+                !matches!(
+                    effort,
+                    "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+                )
+            })
             || message
                 .as_ref()
                 .is_some_and(|s| s.trim().is_empty() || !code_one_protocol::pastes::draft_fits(s))
@@ -309,11 +319,11 @@ impl Jobs {
             return Err("Send the first message before starting a run".into());
         }
         if let Ok(existing) = snapshot(&tx, id) {
-            let params: (Option<String>, Option<String>) = tx
+            let params: (Option<String>, Option<String>, Option<String>) = tx
                 .query_row(
-                    "SELECT submitted,model FROM agent_run WHERE id=?1",
+                    "SELECT submitted,model,reasoning_effort FROM agent_run WHERE id=?1",
                     [id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .map_err(|e| e.to_string())?;
             let binding: Option<(String, Option<String>)> = tx
@@ -327,7 +337,11 @@ impl Jobs {
             if binding.is_some_and(|(p, h)| p != which || &h != host) {
                 return Err("Run ID belongs to a different provider connection".into());
             }
-            if &existing.task != task || &params.0 != message || &params.1 != model {
+            if &existing.task != task
+                || &params.0 != message
+                || &params.1 != model
+                || &params.2 != reasoning_effort
+            {
                 return Err("Run ID already used for a different request".into());
             }
             return Ok(existing);
@@ -357,8 +371,8 @@ impl Jobs {
             return Err("Review or cancel the pending action before sending a new message".into());
         }
         tx.execute(
-            "INSERT INTO agent_run(id,task_id,state,model,submitted) VALUES(?1,?2,'running',?3,?4)",
-            params![id, task, model, message],
+            "INSERT INTO agent_run(id,task_id,state,model,submitted,reasoning_effort) VALUES(?1,?2,'running',?3,?4,?5)",
+            params![id, task, model, message, reasoning_effort],
         )
         .map_err(|e| e.to_string())?;
         tx.execute(
@@ -450,6 +464,7 @@ impl Jobs {
                 model: model.clone(),
                 which: which.into(),
                 host: host.clone(),
+                reasoning_effort: reasoning_effort.clone(),
                 prompt,
             },
             cancel,
@@ -475,6 +490,7 @@ impl Jobs {
             which,
             host,
             model,
+            reasoning_effort,
         } = turn;
         self.0
             .lock()
@@ -529,6 +545,7 @@ impl Jobs {
                                 text: &prompt,
                                 pictures: &pictures,
                                 policy: policy.as_deref(),
+                                reasoning_effort: reasoning_effort.as_deref(),
                             },
                             &cancel,
                             bind,
@@ -620,10 +637,10 @@ impl Jobs {
         let mut db = store.lock().map_err(|_| "Storage unavailable")?;
         let tx = db.transaction().map_err(|e| e.to_string())?;
         let continuation = tx.query_row(
-            "SELECT a.id,v.mode,v.proposal,v.state,v.output,p.prompt,c.provider,c.host,a.model
+            "SELECT a.id,v.mode,v.proposal,v.state,v.output,p.prompt,c.provider,c.host,a.model,a.reasoning_effort
              FROM tool_review v JOIN agent_run a ON a.id=v.run JOIN tool_prompt p ON p.run=a.id
              JOIN run_connection c ON c.id=a.id WHERE v.id=?1 AND v.task=?2 AND a.state='awaiting_approval'",
-            params![review,task],|r| Ok((Turn{id:r.get(0)?,task:task.into(),prompt:r.get(5)?,which:r.get(6)?,host:r.get(7)?,model:r.get(8)?},
+            params![review,task],|r| Ok((Turn{id:r.get(0)?,task:task.into(),prompt:r.get(5)?,which:r.get(6)?,host:r.get(7)?,model:r.get(8)?,reasoning_effort:r.get(9)?},
                 r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?)))
             .optional().map_err(|e|e.to_string())?;
         let Some((turn, mode, request, state, output)) = continuation else {
@@ -636,6 +653,7 @@ impl Jobs {
             which,
             host,
             model,
+            reasoning_effort,
             ..
         } = turn;
         if !matches!(state.as_str(), "refused" | "succeeded" | "failed") {
@@ -719,6 +737,7 @@ impl Jobs {
                     which,
                     host,
                     model,
+                    reasoning_effort,
                     prompt,
                 },
                 Arc::new(AtomicBool::new(false)),
@@ -742,6 +761,7 @@ struct Turn {
     which: String,
     model: Option<String>,
     host: Option<String>,
+    reasoning_effort: Option<String>,
 }
 
 #[cfg(test)]

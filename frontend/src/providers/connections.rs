@@ -95,8 +95,43 @@ impl Connections {
         }?;
         Some((row, model))
     }
+    fn selected_reasoning_efforts(&self) -> Vec<String> {
+        let Some((row, model)) = self.selection() else {
+            return Vec::new();
+        };
+        match row["id"].as_str().unwrap_or_default() {
+            "codex" => model["reasoningEfforts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            "openai-api" => {
+                let id = model["id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if id.starts_with("gpt-5") || id.starts_with("gpt-6") {
+                    let mut efforts =
+                        vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()];
+                    if id.starts_with("gpt-6") {
+                        efforts.push("xhigh".to_owned());
+                    }
+                    efforts
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 fn send(s: &mut Workspace, input: Value) {
+    if input["action"] == "choose" {
+        s.providers.reasoning_effort = None;
+        s.providers.reasoning_menu = false;
+    }
     let req = s.providers.connections.request(input);
     s.providers_request(req);
 }
@@ -125,6 +160,58 @@ impl Providers {
         } else {
             None
         }
+    }
+    pub(crate) fn reasoning_effort(&self) -> Option<&str> {
+        let options = self.connections.selected_reasoning_efforts();
+        self.reasoning_effort
+            .as_deref()
+            .filter(|effort| options.iter().any(|option| option == effort))
+    }
+    pub(crate) fn reasoning_picker(&self) -> Option<El> {
+        let options = self.connections.selected_reasoning_efforts();
+        if options.is_empty() {
+            return None;
+        }
+        let selected = self.reasoning_effort();
+        let label = selected.map_or("Auto", reasoning_label);
+        let trigger = crate::composer::picker(
+            "chat-reasoning-effort",
+            None,
+            &format!("Reasoning · {label}"),
+            false,
+        )
+        .help("Choose how much reasoning the selected model should use")
+        .on_press(|s: &mut Workspace| {
+            s.providers.reasoning_menu = !s.providers.reasoning_menu;
+        });
+        let mut pane = col().w_fit().shrink().min_w(0.).child(trigger);
+        if !self.reasoning_menu {
+            return Some(pane);
+        }
+        let mut menu = col().w_full().gap(2.).child(heading("Reasoning effort"));
+        for effort in
+            std::iter::once(None).chain(options.iter().map(|effort| Some(effort.as_str())))
+        {
+            let caption = effort.map_or("Auto", reasoning_label);
+            let value = effort.map(str::to_owned);
+            let picked = selected == effort;
+            menu = menu.child(
+                crate::composer::choice(caption, &format!("reasoning-{caption}"), picked).on_press(
+                    move |s: &mut Workspace| {
+                        s.providers.reasoning_effort = value.clone();
+                        s.providers.reasoning_menu = false;
+                    },
+                ),
+            );
+        }
+        pane = pane.child(
+            crate::composer::menu("chat-reasoning-effort", 190.)
+                .role("menu")
+                .modal(true, |s: &mut Workspace| s.providers.reasoning_menu = false)
+                .focus_return("chat-reasoning-effort")
+                .child(menu),
+        );
+        Some(pane)
     }
     pub fn chat_picker(&self, expanded_label: bool) -> El {
         let c = &self.connections;
@@ -372,6 +459,63 @@ impl Providers {
             );
         }
         form
+    }
+}
+fn reasoning_label(effort: &str) -> &'static str {
+    match effort {
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "Extra high",
+        "max" => "Maximum",
+        other => {
+            let _ = other;
+            "Custom"
+        }
+    }
+}
+
+#[cfg(test)]
+mod reasoning_tests {
+    use super::*;
+
+    #[test]
+    fn codex_reasoning_options_follow_the_selected_models_catalog() {
+        let mut connections = Connections {
+            received: now(),
+            catalog: json!({
+                "selection":{"provider":"codex","host":"","model":"gpt-6.3-astra"},
+                "rows":[{"id":"codex","host":"","validFor":300,"models":[{
+                    "id":"gpt-6.3-astra","reasoningEfforts":["low","medium","high","xhigh"]
+                }]}]
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            connections.selected_reasoning_efforts(),
+            ["low", "medium", "high", "xhigh"]
+        );
+        connections.catalog["rows"][0]["models"][0]["reasoningEfforts"] = json!(["low"]);
+        assert_eq!(connections.selected_reasoning_efforts(), ["low"]);
+    }
+
+    #[test]
+    fn openai_api_reasoning_controls_are_limited_to_reasoning_model_families() {
+        let connections = Connections {
+            received: now(),
+            catalog: json!({
+                "selection":{"provider":"openai-api","host":"","model":"gpt-6.2-astra"},
+                "rows":[{"id":"openai-api","host":"","validFor":300,"models":[{
+                    "id":"gpt-6.2-astra"
+                }]}]
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            connections.selected_reasoning_efforts(),
+            ["low", "medium", "high", "xhigh"]
+        );
     }
 }
 fn row_el() -> El {

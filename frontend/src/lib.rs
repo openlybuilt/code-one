@@ -172,6 +172,7 @@ impl Workspace {
             message,
             provider: Some(provider.into()),
             model: Some(model.into()),
+            reasoning_effort: self.providers.reasoning_effort().map(str::to_owned),
             host: self.providers.selection_host().map(String::from),
         };
         self.request(Command::StartRun { request });
