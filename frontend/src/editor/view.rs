@@ -124,9 +124,9 @@ pub(super) fn editor(e: &Editor, footer: Option<El>) -> El {
         .key("editor-folder-header")
         .on_secondary_press(|s: &mut Workspace, at, _| super::explorer::show(s, "", true, at))
         .w_full()
-        .h(48.)
-        .px(8.)
-        .gap(2.)
+        .h(36.)
+        .px(12.)
+        .gap(4.)
         .center()
         .child(
             text(&e.name)
@@ -145,23 +145,11 @@ pub(super) fn editor(e: &Editor, footer: Option<El>) -> El {
             })
             .on_press_tx(super::explorer::toggle_search),
     );
-    for (action, label, glyph) in [
-        ("newFile", "New file", &NEW_FILE),
-        ("newFolder", "New folder", &icons::FOLDER_ADD_LEFT),
-    ] {
-        head = head.child(
-            explorer_action(action, label, glyph)
-                .disabled(e.explorer.form.as_ref().is_some_and(|f| f.ticket.is_some()))
-                .on_press_tx(move |s: &mut Workspace, tx| {
-                    super::explorer::create_in_selection(s, action, tx);
-                }),
-        );
-    }
     head = head.child(
         explorer_action(
             "editor-change-folder",
-            "Change folder",
-            &icons::FILE_TREE_ACTIVE,
+            "Open starting folder",
+            &icons::FOLDER,
         )
         .on_press_tx(choose),
     );
@@ -353,12 +341,6 @@ pub(super) fn file_icon(path: &str) -> El {
     icon(glyph, 16.).color(kind.color(crate::appearance::kit().dark))
 }
 
-const NEW_FILE: rune::Icon = rune::Icon {
-    name: "explorer-new-file",
-    view: 20.,
-    body: r#"<path d="M11 2.5H4.5v15h7M11 2.5v5h4.5L11 2.5ZM15.5 7.5v3M15 12v6M12 15h6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
 pub(super) fn explorer_action(key: &str, label: &str, glyph: &'static rune::Icon) -> El {
     el().key(key)
         .role("button")
@@ -385,7 +367,7 @@ fn folder(e: &Editor, mut out: El, dir: &str, depth: usize, width: f32) -> El {
             let is_dir = item["kind"] == "directory";
             let open = e.expanded.contains(path);
             let badge = if is_dir {
-                icon(file_icons::folder(path, open), 16.)
+                icon(&icons::FOLDER, 16.).color(tone("icon-icon-muted"))
             } else {
                 file_icon(path)
             };
@@ -495,8 +477,7 @@ fn document(e: &Editor, mut pane: El, path: &str, b: &Buffer) -> El {
     if let Some(data) = &b.gguf {
         return pane.child(super::gguf::view(path, data));
     }
-    let a = path.to_owned();
-    let t = a.clone();
+    let t = path.to_owned();
     let mut bar = row()
         .w_full()
         .center_y()
@@ -520,21 +501,6 @@ fn document(e: &Editor, mut pane: El, path: &str, b: &Buffer) -> El {
             }),
         );
     }
-    if !b.preview {
-        let id = path.to_owned();
-        bar = bar.child(
-            button("Find", "editor-find").on_press_tx(move |s: &mut Workspace, tx| {
-                if let Some(b) = s.editor.files.get_mut(&id) {
-                    super::find::open(b, tx);
-                }
-            }),
-        );
-    }
-    bar = bar.child(
-        button("Save", "editor-save")
-            .disabled(!b.dirty || e.busy(path, "save"))
-            .on_press(move |s: &mut Workspace| save(s, &a)),
-    );
     pane = pane.child(bar.scroll_x());
     if !b.preview && b.review.is_none() {
         pane = pane.children(super::find::bar(b, path));
