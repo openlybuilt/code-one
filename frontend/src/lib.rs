@@ -172,6 +172,7 @@ impl Workspace {
             message,
             provider: Some(provider.into()),
             model: Some(model.into()),
+            reasoning_effort: self.providers.reasoning_effort().map(str::to_owned),
             host: self.providers.selection_host().map(String::from),
         };
         self.request(Command::StartRun { request });
@@ -1053,27 +1054,71 @@ pub fn run_desktop() {
     if std::env::args_os().len() == 1 {
         native::prefetch();
     }
-    rune_app()
+    let mut app = rune_app()
         .titlebar(rune::Titlebar::new(shell::TITLEBAR_HEIGHT))
         .chrome(rune::Chrome {
             full_size_content: true,
             traffic_lights: Some((20., 25.)),
             drag_regions: true,
         })
-        .tab_visits_controls(true)
-        .on_close_request(|s, _| {
-            if defer(s, false) {
-                rune::CloseResponse::Defer
-            } else {
-                rune::CloseResponse::Close
-            }
-        })
-        .on_quit_request(|s, _| {
-            if defer(s, true) {
-                rune::QuitResponse::Defer
-            } else {
-                rune::QuitResponse::Quit
-            }
-        })
-        .run();
+        .tab_visits_controls(true);
+    #[cfg(target_os = "macos")]
+    {
+        use rune::MenuItem;
+        let shortcut = |key: &str| key.parse().expect("static macOS menu shortcut");
+        app = app
+            .menu_item(
+                MenuItem::new("Save", editor::menu_save)
+                    .id("code-one.save")
+                    .menu("File")
+                    .key_equivalent(shortcut("mod+s")),
+            )
+            .menu_item(
+                MenuItem::new("Save a Copy…", editor::menu_save_copy)
+                    .id("code-one.save-copy")
+                    .menu("File")
+                    .key_equivalent(shortcut("mod+shift+s")),
+            )
+            .menu_item(
+                MenuItem::new("Find…", editor::menu_find)
+                    .id("code-one.find")
+                    .menu("Edit")
+                    .key_equivalent(shortcut("mod+f")),
+            )
+            .menu_item(
+                MenuItem::new("Review Edits", editor::menu_review_edits)
+                    .id("code-one.review-edits")
+                    .menu("Edit"),
+            )
+            .menu_item(
+                MenuItem::new("Compare with Disk", editor::menu_compare_disk)
+                    .id("code-one.compare-disk")
+                    .menu("Edit"),
+            )
+            .menu_item(
+                MenuItem::new("Show Terminal", editor::menu_show_terminal)
+                    .id("code-one.show-terminal")
+                    .menu("Terminal"),
+            )
+            .menu_item(
+                MenuItem::new("New Terminal", editor::menu_new_terminal)
+                    .id("code-one.new-terminal")
+                    .menu("Terminal"),
+            );
+    }
+    app.on_close_request(|s, _| {
+        if defer(s, false) {
+            rune::CloseResponse::Defer
+        } else {
+            rune::CloseResponse::Close
+        }
+    })
+    .on_quit_request(|s, _| {
+        if defer(s, true) {
+            rune::QuitResponse::Defer
+        } else {
+            rune::QuitResponse::Quit
+        }
+    })
+    .run();
 }

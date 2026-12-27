@@ -52,16 +52,6 @@ fn join(dir: &str, name: &str) -> String {
     }
 }
 
-pub(super) fn create_in_selection(s: &mut Workspace, action: &'static str, tx: &mut rune::Tx) {
-    let path = s.editor.selected.clone().unwrap_or_default();
-    let dir = s.editor.folders.get(parent(&path)).is_some_and(|entries| {
-        entries
-            .iter()
-            .any(|entry| entry["path"] == path && entry["kind"] == "directory")
-    });
-    perform(s, action, &path, dir, tx);
-}
-
 pub(super) fn show(s: &mut Workspace, path: &str, dir: bool, at: PointerPress) {
     if !s.editor.tree_selection.paths.contains(path) {
         s.editor.tree_selection.only(path);

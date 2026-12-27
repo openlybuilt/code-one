@@ -13,6 +13,8 @@ pub struct Providers {
     failed: bool,
     confirm: Option<String>,
     next_monitor: u64,
+    reasoning_effort: Option<String>,
+    reasoning_menu: bool,
 }
 
 impl Providers {

@@ -682,6 +682,52 @@ fn save(s: &mut Workspace, path: &str) {
     }
     s.editor.request_action(path, recovery::Action::Save);
 }
+
+pub(crate) fn menu_find(s: &mut Workspace, tx: &mut rune::Tx) {
+    let Some(path) = s.editor.active.clone() else {
+        return;
+    };
+    if let Some(buffer) = s.editor.files.get_mut(&path) {
+        find::open(buffer, tx);
+    }
+}
+
+pub(crate) fn menu_save(s: &mut Workspace, _: &mut rune::Tx) {
+    if let Some(path) = s.editor.active.clone() {
+        save(s, &path);
+    }
+}
+
+pub(crate) fn menu_save_copy(s: &mut Workspace, tx: &mut rune::Tx) {
+    if let Some(path) = s.editor.active.clone() {
+        save_copy::choose(s, &path, tx);
+    }
+}
+
+pub(crate) fn menu_review_edits(s: &mut Workspace, _: &mut rune::Tx) {
+    if let Some(path) = &s.editor.active
+        && let Some(buffer) = s.editor.files.get_mut(path)
+    {
+        buffer.compare(diff::Kind::DiskToWorking);
+    }
+}
+
+pub(crate) fn menu_compare_disk(s: &mut Workspace, _: &mut rune::Tx) {
+    if let Some(path) = s.editor.active.clone() {
+        let request = s.editor.track(json!({"op":"readDisk","path":path}));
+        s.editor_request(request);
+    }
+}
+
+pub(crate) fn menu_show_terminal(s: &mut Workspace, _: &mut rune::Tx) {
+    s.editor_layout = true;
+    s.terminal_panel = true;
+}
+
+pub(crate) fn menu_new_terminal(s: &mut Workspace, _: &mut rune::Tx) {
+    s.editor_layout = true;
+    super::terminal::open_at(s, "");
+}
 fn kernel(s: &mut Workspace, path: &str, op: &str, cell: Option<usize>) {
     kernel_request(s, path, op, cell, None);
 }

@@ -37,9 +37,11 @@ impl ChatThread {
                 .iter()
                 .map(|p| json!({"type":"image","url":p.url()})),
         );
-        let mut request = self
-            .rpc
-            .start("turn/start", json!({"threadId":self.id,"input":content}))?;
+        let mut params = json!({"threadId":self.id,"input":content});
+        if let Some(effort) = input.reasoning_effort {
+            params["effort"] = json!(effort);
+        }
+        let mut request = self.rpc.start("turn/start", params)?;
         let deadline = Instant::now() + Duration::from_secs(300);
         let mut turn: Option<String> = None;
         let mut receipt = ResponseUsage {

@@ -193,6 +193,7 @@ pub fn models(id: &str) -> Result<Vec<ModelInfo>, String> {
                             .filter(|n| *n > 0)
                             .map(super::ContextLimit::Window),
                     },
+                    reasoning_efforts: Vec::new(),
                 });
             }
         }
@@ -240,6 +241,7 @@ pub fn stream_at(
             text: prompt,
             pictures: &[],
             policy: None,
+            reasoning_effort: None,
         },
         model,
         cancel,
@@ -262,6 +264,7 @@ pub(super) fn stream_bound(
         text: prompt,
         pictures,
         policy,
+        reasoning_effort,
     } = input;
     if prompt.trim().is_empty()
         || prompt.len() > code_one_protocol::pastes::MAX_PROVIDER_BYTES
@@ -322,6 +325,7 @@ pub(super) fn stream_bound(
             ));
         }
     };
+    apply_reasoning_effort(&mut body, id, reasoning_effort);
     if !pictures.is_empty() {
         add_pictures(&mut body, id, prompt, pictures);
     }
@@ -383,6 +387,14 @@ pub(super) fn stream_bound(
     }
 }
 
+fn apply_reasoning_effort(body: &mut serde_json::Value, provider: &str, effort: Option<&str>) {
+    if provider == "openai-api"
+        && let Some(effort) = effort
+    {
+        body["reasoning"] = json!({"effort":effort});
+    }
+}
+
 fn add_pictures(
     body: &mut serde_json::Value,
     id: &str,
@@ -431,5 +443,24 @@ mod image_requests {
                 }
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod reasoning_requests {
+    use super::*;
+
+    #[test]
+    fn openai_responses_request_receives_selected_reasoning_effort() {
+        let mut body = json!({"model":"gpt-6.3-astra","input":"hello"});
+        apply_reasoning_effort(&mut body, "openai-api", Some("high"));
+        assert_eq!(body["reasoning"]["effort"], "high");
+    }
+
+    #[test]
+    fn other_provider_requests_keep_their_native_reasoning_defaults() {
+        let mut body = json!({"model":"claude","messages":[]});
+        apply_reasoning_effort(&mut body, "anthropic", Some("high"));
+        assert!(body.get("reasoning").is_none());
     }
 }
